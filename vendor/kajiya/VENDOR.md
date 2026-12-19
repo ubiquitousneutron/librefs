@@ -1,0 +1,9 @@
+Vendored from EmbarkStudios/kajiya at 9fdec0f074f9f822d395f9cfd041b58749e32303
+MIT or Apache-2.0, licences kept in this tree.
+
+Local changes:
+- .cargo/config inline-threshold flag updated for current rustc
+- hassle-rs 0.10 to 0.12, com-rs stdcall broke on Linux
+- hello and bake link libstdc++ on Linux
+- hello resolution 1280x720, car rotation stopped for screenshot
+- demo meshes trimmed to 336_lrm and floor, dxcompiler dll/dynlib dropped

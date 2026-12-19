@@ -1,3 +1,8 @@
 /target
 *.spv
 .DS_Store
+
+/vendor/kajiya/target
+/vendor/kajiya/cache
+*.mesh
+*.image
