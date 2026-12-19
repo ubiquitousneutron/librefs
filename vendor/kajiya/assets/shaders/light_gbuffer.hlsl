@@ -161,6 +161,12 @@ void main(in uint2 px : SV_DispatchThreadID) {
         if (USE_RTDGI) {
             gi_irradiance = rtdgi_tex[px].rgb;
         }
+    } else {
+        // librefs: no ray tracing, so no RTDGI/RTR. Use the sky cube
+        // as image-based lighting instead of leaving ambient at zero.
+        // The convolved cube is a narrow-cone average, so sampling it
+        // along the normal approximates E/pi for the diffuse term.
+        gi_irradiance = sky_cube_tex.SampleLevel(sampler_llr, gbuffer.normal, 0).rgb;
     }
 
     total_radiance += gi_irradiance
@@ -194,6 +200,17 @@ void main(in uint2 px : SV_DispatchThreadID) {
         }
         
         total_radiance += rtr_radiance;
+    }
+
+    if (debug_shading_mode == SHADING_MODE_RTX_OFF && !LAYERED_BRDF_FORCE_DIFFUSE_ONLY) {
+        // librefs: environment reflection from the sky cube, standing
+        // in for ray-traced reflections. Rough surfaces fall back to
+        // the diffuse irradiance term above.
+        const float3 refl_dir = reflect(outgoing_ray.Direction, gbuffer.normal);
+        const float3 env_radiance = sky_cube_tex.SampleLevel(sampler_llr, refl_dir, 0).rgb;
+        total_radiance += env_radiance
+            * brdf.energy_preservation.preintegrated_reflection
+            * (1.0 - gbuffer.roughness * gbuffer.roughness);
     }
 
     temporal_output_tex[px] = float4(total_radiance, 1.0);

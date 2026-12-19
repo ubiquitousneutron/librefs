@@ -7,3 +7,8 @@ Local changes:
 - hello and bake link libstdc++ on Linux
 - hello resolution 1280x720, car rotation stopped for screenshot
 - demo meshes trimmed to 336_lrm and floor, dxcompiler dll/dynlib dropped
+- Bezold-Brucke LUT shader writes RWTexture2D to match the 2D image
+  view; RWTexture1D left the LUT garbage on llvmpipe and the display
+  transform shifted the whole frame green/cyan
+- RTX-off shading gets sky-cube IBL ambient and environment
+  reflection in light_gbuffer instead of zero GI

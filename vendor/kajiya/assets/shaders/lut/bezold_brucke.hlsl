@@ -4,7 +4,7 @@
 #include "../inc/color/ipt.hlsl"
 #include "../inc/color/bezold_brucke.hlsl"
 
-[[vk::binding(0)]] RWTexture1D<float2> output_tex;
+[[vk::binding(0)]] RWTexture2D<float2> output_tex;
 
 [numthreads(64, 1, 1)]
 void main(in uint px : SV_DispatchThreadID) {
@@ -14,5 +14,5 @@ void main(in uint px : SV_DispatchThreadID) {
     const float3 shifted_XYZ = bezold_brucke_shift_XYZ_brute_force(XYZ, 1.0);
     const float2 shifted_xy = normalize(CIE_XYZ_to_xyY(shifted_XYZ).xy - white_D65_xy) + white_D65_xy;
 
-    output_tex[px] = shifted_xy - xy;
+    output_tex[int2(px, 0)] = shifted_xy - xy;
 }
