@@ -4,3 +4,9 @@ members = ["crates/librefs"]
 
 [profile.release]
 debug = 1
+
+# Same patch as vendor/kajiya: rspirv-reflect needs this rspirv rev
+# to parse dxcompiler SPIR-V.
+[patch.crates-io]
+rspirv = { git = "https://github.com/gfx-rs/rspirv.git", rev = "dae552c" }
+spirv_headers = { git = "https://github.com/gfx-rs/rspirv.git", rev = "dae552c" }

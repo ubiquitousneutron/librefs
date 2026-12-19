@@ -7,6 +7,13 @@ Local changes:
 - hello and bake link libstdc++ on Linux
 - hello resolution 1280x720, car rotation stopped for screenshot
 - demo meshes trimmed to 336_lrm and floor, dxcompiler dll/dynlib dropped
+- asset-pipe exposes process_triangle_mesh with an output dir, so the
+  librefs MSFS loader shares the pack and image pipeline
+- DDS bake: DXT1, DXT5 and BC7 formats take sRGB from the material
+  gamma, BC5S signed normal maps decode to unorm and recompress,
+  and compressed maps carry a view component swizzle (GpuImage
+  swizzle field, ImageViewDesc components, bindless view) so MSFS
+  COMP occlusion/roughness/metallic lands in the shader channels
 - Bezold-Brucke LUT shader writes RWTexture2D to match the 2D image
   view; RWTexture1D left the LUT garbage on llvmpipe and the display
   transform shifted the whole frame green/cyan

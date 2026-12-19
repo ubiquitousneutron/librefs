@@ -297,7 +297,7 @@ pub struct BindlessImageHandle(pub u32);
 fn load_gpu_image_asset(
     device: Arc<kajiya_backend::Device>,
     asset: AssetRef<GpuImage::Flat>,
-) -> Arc<Image> {
+) -> (Arc<Image>, [u8; 4]) {
     let asset = crate::mmap::mmapped_asset::<GpuImage::Flat, _>(&format!(
         "/cache/{:8.8x}.image",
         asset.identity()
@@ -319,7 +319,12 @@ fn load_gpu_image_asset(
         })
         .collect::<Vec<_>>();
 
-    Arc::new(device.create_image(desc, initial_data).unwrap())
+    // librefs: baked channel swizzle for compressed DDS maps.
+    let swizzle = asset.swizzle;
+    (
+        Arc::new(device.create_image(desc, initial_data).unwrap()),
+        swizzle,
+    )
 }
 
 #[derive(Default)]
@@ -581,13 +586,29 @@ impl WorldRenderer {
     }
 
     pub fn add_image(&mut self, image: Arc<Image>) -> BindlessImageHandle {
-        let image_size: [f32; 4] = image.desc.extent_inv_extent_2d();
+        self.add_image_swizzled(image, [0, 1, 2, 3])
+    }
 
-        let handle = self.add_bindless_image_view(
-            image
-                .view(self.device.as_ref(), &ImageViewDesc::default())
-                .unwrap(),
-        );
+    // librefs: bindless image with a view component swizzle.
+    pub fn add_image_swizzled(
+        &mut self,
+        image: Arc<Image>,
+        swizzle: [u8; 4],
+    ) -> BindlessImageHandle {
+        let image_size: [f32; 4] = image.desc.extent_inv_extent_2d();
+        let components = swizzle.map(|channel| match channel {
+            0 => vk::ComponentSwizzle::R,
+            1 => vk::ComponentSwizzle::G,
+            2 => vk::ComponentSwizzle::B,
+            _ => vk::ComponentSwizzle::A,
+        });
+        let view_desc = ImageViewDesc::builder()
+            .components(components)
+            .build()
+            .unwrap();
+
+        let handle =
+            self.add_bindless_image_view(image.view(self.device.as_ref(), &view_desc).unwrap());
 
         self.bindless_images.push(image);
 
@@ -626,7 +647,9 @@ impl WorldRenderer {
                 .map(|&asset| load_gpu_image_asset(device.clone(), asset))
                 .collect::<Vec<_>>()
         };*/
-        let loaded_images = loaded_images.into_iter().map(|img| self.add_image(img));
+        let loaded_images = loaded_images
+            .into_iter()
+            .map(|(img, swizzle)| self.add_image_swizzled(img, swizzle));
 
         let material_map_to_image: HashMap<AssetRef<GpuImage::Flat>, BindlessImageHandle> =
             unique_images.into_iter().zip(loaded_images).collect();

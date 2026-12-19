@@ -788,6 +788,10 @@ def_asset! {
     GpuImage {
         format { kajiya_backend::ash::vk::Format }
         extent { [u32; 3] }
+        // librefs: view component swizzle, channel indices 0..3.
+        // Compressed DDS data cannot be swizzled at bake time, so the
+        // image view applies it. Identity for baked RGBA images.
+        swizzle { [u8; 4] }
         mips { Vec(Vec(u8)) }
     }
 }

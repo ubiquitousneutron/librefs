@@ -194,10 +194,10 @@ impl Image {
         vk::ImageViewCreateInfo::builder()
             .format(desc.format.unwrap_or(image_desc.format))
             .components(vk::ComponentMapping {
-                r: vk::ComponentSwizzle::R,
-                g: vk::ComponentSwizzle::G,
-                b: vk::ComponentSwizzle::B,
-                a: vk::ComponentSwizzle::A,
+                r: desc.components[0],
+                g: desc.components[1],
+                b: desc.components[2],
+                a: desc.components[3],
             })
             .view_type(
                 desc.view_type
@@ -231,7 +231,11 @@ pub struct ImageViewDesc {
     pub base_mip_level: u32,
     #[builder(default = "None")]
     pub level_count: Option<u32>,
-    // TODO
+    // librefs: view component swizzle, identity by default.
+    #[builder(
+        default = "[vk::ComponentSwizzle::R, vk::ComponentSwizzle::G, vk::ComponentSwizzle::B, vk::ComponentSwizzle::A]"
+    )]
+    pub components: [vk::ComponentSwizzle; 4],
 }
 
 impl ImageViewDesc {

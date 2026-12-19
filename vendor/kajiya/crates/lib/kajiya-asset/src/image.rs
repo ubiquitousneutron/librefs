@@ -1,3 +1,4 @@
+use anyhow::Context as _;
 use std::path::PathBuf;
 
 use bytes::Bytes;
@@ -282,19 +283,32 @@ impl CreateGpuImage {
         Ok(super::mesh::GpuImage::Proto {
             format,
             extent: desc.extent,
+            // RGBA pixels were already swizzled above.
+            swizzle: [0, 1, 2, 3],
             mips,
         })
     }
 
     fn process_dds(&self, dds: &ddsfile::Dds) -> anyhow::Result<super::mesh::GpuImage::Proto> {
+        // librefs: MSFS DDS textures. Albedo and COMP ship as DXT1,
+        // DXT5 or BC7 with no sRGB tag, so the material gamma decides
+        // the Vulkan format. Normal maps ship as BC5S (signed); the
+        // shader expects unorm xy, so decode those to RGBA and let
+        // the regular path recompress them as BC5 unorm.
+        let fourcc = dds.header.spf.fourcc.as_ref().map(|code| code.0);
+        if fourcc == Some(ddsfile::FourCC::BC5_SNORM)
+            || dds.get_dxgi_format() == Some(ddsfile::DxgiFormat::BC5_SNorm)
+        {
+            let decoded = decode_bc5_snorm(dds)?;
+            return self.process_rgba8(&decoded);
+        }
+
         if dds_util::get_pitch(dds, dds.get_width()).is_none() {
             anyhow::bail!("Not pitch available for DDS image");
         }
 
         let dds_data = dds.get_data(0).unwrap();
         let mut byte_offset = 0usize;
-
-        // 1 for regular, 4 for BC
         let pitch_height = dds.get_pitch_height();
 
         let mips: Vec<Vec<u8>> = (0..dds.get_num_mipmap_levels())
@@ -302,26 +316,51 @@ impl CreateGpuImage {
                 let width = (dds.get_width() >> mip).max(pitch_height);
                 let height = (dds.get_height() >> mip).max(pitch_height);
                 let pitch = dds_util::get_pitch(dds, width).unwrap();
-
                 let mip_size_bytes = dds_util::get_texture_size(pitch, pitch_height, height, 1);
-
                 let mip_data = &dds_data[byte_offset..byte_offset + mip_size_bytes];
-
                 byte_offset += mip_size_bytes;
-
                 mip_data.to_owned()
             })
             .collect();
 
-        assert_eq!(byte_offset, dds_data.len());
+        if byte_offset > dds_data.len() {
+            anyhow::bail!("DDS mips overrun the file data");
+        }
 
+        let srgb = self.params.gamma == crate::mesh::TexGamma::Srgb;
+        use ddsfile::DxgiFormat as Dxgi;
         let format = match dds.get_dxgi_format() {
-            Some(ddsfile::DxgiFormat::BC1_UNorm_sRGB) => vk::Format::BC1_RGB_SRGB_BLOCK,
-            Some(ddsfile::DxgiFormat::BC3_UNorm) => vk::Format::BC3_UNORM_BLOCK,
-            Some(ddsfile::DxgiFormat::BC3_UNorm_sRGB) => vk::Format::BC3_SRGB_BLOCK,
-            Some(ddsfile::DxgiFormat::BC5_UNorm) => vk::Format::BC5_UNORM_BLOCK,
-            Some(ddsfile::DxgiFormat::BC5_SNorm) => vk::Format::BC5_SNORM_BLOCK,
-            _ => todo!(
+            Some(Dxgi::BC1_UNorm) | Some(Dxgi::BC1_UNorm_sRGB) => {
+                if srgb {
+                    vk::Format::BC1_RGB_SRGB_BLOCK
+                } else {
+                    vk::Format::BC1_RGB_UNORM_BLOCK
+                }
+            }
+            Some(Dxgi::BC2_UNorm) | Some(Dxgi::BC2_UNorm_sRGB) => {
+                if srgb {
+                    vk::Format::BC2_SRGB_BLOCK
+                } else {
+                    vk::Format::BC2_UNORM_BLOCK
+                }
+            }
+            Some(Dxgi::BC3_UNorm) | Some(Dxgi::BC3_UNorm_sRGB) => {
+                if srgb {
+                    vk::Format::BC3_SRGB_BLOCK
+                } else {
+                    vk::Format::BC3_UNORM_BLOCK
+                }
+            }
+            Some(Dxgi::BC4_UNorm) => vk::Format::BC4_UNORM_BLOCK,
+            Some(Dxgi::BC5_UNorm) => vk::Format::BC5_UNORM_BLOCK,
+            Some(Dxgi::BC7_Typeless) | Some(Dxgi::BC7_UNorm) | Some(Dxgi::BC7_UNorm_sRGB) => {
+                if srgb {
+                    vk::Format::BC7_SRGB_BLOCK
+                } else {
+                    vk::Format::BC7_UNORM_BLOCK
+                }
+            }
+            _ => anyhow::bail!(
                 "DDS format dxgi:{:?} d3d:{:?} not supported yet",
                 dds.get_dxgi_format(),
                 dds.get_d3d_format()
@@ -330,10 +369,85 @@ impl CreateGpuImage {
 
         Ok(super::mesh::GpuImage::Proto {
             format,
-            extent: [dds.get_width(), dds.get_height(), dds.get_depth()],
+            extent: [dds.get_width(), dds.get_height(), dds.get_depth().max(1)],
+            swizzle: self
+                .params
+                .channel_swizzle
+                .map(|swizzle| swizzle.map(|channel| channel as u8))
+                .unwrap_or([0, 1, 2, 3]),
             mips,
         })
     }
+}
+
+// librefs: BC5 signed normal map decode. Each 16 byte block holds two
+// BC4 channels; signed endpoints interpolate in -127..127 and the
+// result is stored back as unorm xy with z up.
+fn decode_bc5_snorm(dds: &ddsfile::Dds) -> anyhow::Result<RawRgba8Image> {
+    fn channel(block: &[u8]) -> [i32; 8] {
+        let (a, b) = (block[0] as i8 as i32, block[1] as i8 as i32);
+        if a > b {
+            [
+                a,
+                b,
+                (6 * a + b) / 7,
+                (5 * a + 2 * b) / 7,
+                (4 * a + 3 * b) / 7,
+                (3 * a + 4 * b) / 7,
+                (2 * a + 5 * b) / 7,
+                (a + 6 * b) / 7,
+            ]
+        } else {
+            [
+                a,
+                b,
+                (4 * a + b) / 5,
+                (3 * a + 2 * b) / 5,
+                (2 * a + 3 * b) / 5,
+                (a + 4 * b) / 5,
+                -127,
+                127,
+            ]
+        }
+    }
+
+    let (width, height) = (dds.get_width() as usize, dds.get_height() as usize);
+    let data = dds.get_data(0).context("DDS has no image data")?;
+    let blocks_x = width.div_ceil(4);
+    let blocks_y = height.div_ceil(4);
+    if data.len() < blocks_x * blocks_y * 16 {
+        anyhow::bail!("BC5 DDS data shorter than its extent");
+    }
+    let mut out = vec![0u8; width * height * 4];
+    for by in 0..blocks_y {
+        for bx in 0..blocks_x {
+            let block = &data[(by * blocks_x + bx) * 16..][..16];
+            let xs = channel(&block[0..8]);
+            let ys = channel(&block[8..16]);
+            let x_bits = u64::from_le_bytes(block[0..8].try_into().unwrap()) >> 16;
+            let y_bits = u64::from_le_bytes(block[8..16].try_into().unwrap()) >> 16;
+            for row in 0..4 {
+                for col in 0..4 {
+                    let (x, y) = (bx * 4 + col, by * 4 + row);
+                    if x >= width || y >= height {
+                        continue;
+                    }
+                    let index = row * 4 + col;
+                    let xv = xs[((x_bits >> (index * 3)) & 7) as usize];
+                    let yv = ys[((y_bits >> (index * 3)) & 7) as usize];
+                    let at = (y * width + x) * 4;
+                    out[at] = ((xv + 127) * 255 / 254).clamp(0, 255) as u8;
+                    out[at + 1] = ((yv + 127) * 255 / 254).clamp(0, 255) as u8;
+                    out[at + 2] = 255;
+                    out[at + 3] = 255;
+                }
+            }
+        }
+    }
+    Ok(RawRgba8Image {
+        data: out.into(),
+        dimensions: [width as u32, height as u32],
+    })
 }
 
 // From `ddsfile`, with some modifications
