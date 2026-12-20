@@ -679,9 +679,34 @@ impl WorldRenderer {
 
         let vertex_data_offset = self.vertex_buffer_written as u32;
 
+        // librefs: ray geometry excludes NO_RAY_CAST triangles
+        // (alpha-blend shells). The hit shader reads indices through
+        // GpuMesh::index_offset, so that points at the filtered list
+        // while raster keeps the full one.
+        let rt_indices: Vec<u32> = mesh
+            .indices
+            .as_slice()
+            .chunks_exact(3)
+            .filter(|tri| {
+                let material_id = mesh.material_ids.as_slice()[tri[0] as usize] as usize;
+                mesh.materials.as_slice()[material_id].flags
+                    & MeshMaterialFlags::MESH_MATERIAL_FLAG_NO_RAY_CAST
+                    == 0
+            })
+            .flatten()
+            .copied()
+            .collect();
+        let rt_indices = if rt_indices.is_empty() {
+            mesh.indices.as_slice().to_vec()
+        } else {
+            rt_indices
+        };
+
         let mut buffer_builder = BufferBuilder::new();
         let vertex_index_offset =
             buffer_builder.append(mesh.indices.as_slice()) as u32 + vertex_data_offset;
+        let rt_index_offset =
+            buffer_builder.append(rt_indices.clone()) as u32 + vertex_data_offset;
         let vertex_core_offset =
             buffer_builder.append(mesh.verts.as_slice()) as u32 + vertex_data_offset;
         let vertex_uv_offset =
@@ -717,7 +742,7 @@ impl WorldRenderer {
         if self.device.ray_tracing_enabled() {
             let base_da = vertex_buffer.device_address(&self.device);
             let vertex_buffer_da = base_da + vertex_core_offset as u64;
-            let index_buffer_da = base_da + vertex_index_offset as u64;
+            let index_buffer_da = base_da + rt_index_offset as u64;
 
             let blas = self
                 .device
@@ -729,11 +754,9 @@ impl WorldRenderer {
                         vertex_format: vk::Format::R32G32B32_SFLOAT,
                         vertex_stride: size_of::<PackedVertex>(),
                         parts: vec![RayTracingGeometryPart {
-                            index_count: mesh.indices.len(),
+                            index_count: rt_indices.len(),
                             index_offset: 0,
-                            max_vertex: mesh
-                                .indices
-                                .as_slice()
+                            max_vertex: rt_indices
                                 .iter()
                                 .copied()
                                 .max()
@@ -753,7 +776,7 @@ impl WorldRenderer {
             vertex_aux_offset,
             vertex_tangent_offset,
             mat_data_offset,
-            index_offset: vertex_index_offset,
+            index_offset: rt_index_offset,
         };
 
         self.meshes.push(UploadedTriMesh {

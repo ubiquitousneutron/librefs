@@ -68,6 +68,11 @@ pub enum MeshMaterialMap {
 pub struct MeshMaterialFlags;
 impl MeshMaterialFlags {
     pub const MESH_MATERIAL_FLAG_EMISSIVE_USED_AS_LIGHT: u32 = 1;
+    // librefs: alpha-blend shells (MSFS livery, decals) rasterize
+    // but stay out of the BLAS. They sit millimetres over the
+    // airframe, and as opaque ray geometry they cast patchy
+    // shadows over the whole aircraft.
+    pub const MESH_MATERIAL_FLAG_NO_RAY_CAST: u32 = 2;
 }
 
 #[derive(Clone, Copy)]

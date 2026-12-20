@@ -19,3 +19,7 @@ Local changes:
   transform shifted the whole frame green/cyan
 - RTX-off shading gets sky-cube IBL ambient and environment
   reflection in light_gbuffer instead of zero GI
+- NO_RAY_CAST material flag: alpha-blend shells stay out of the
+  BLAS through a filtered RT index list, GpuMesh index_offset
+  points at it for the hit shader. MSFS livery and decal shells
+  otherwise cast patchy shadows over the airframe

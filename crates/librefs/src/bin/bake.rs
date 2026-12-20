@@ -27,6 +27,7 @@ fn main() -> Result<()> {
             "--no-comp" => options.no_comp = true,
             "--white" => options.white_albedo = true,
             "--no-normal" => options.no_normal = true,
+            "--drop-blend" => options.drop_blend = true,
             "--gear-down" => {
                 for name in ["c_gear", "l_gear", "r_gear"] {
                     options.pose.push((name.to_owned(), 0.8));

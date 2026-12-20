@@ -32,6 +32,7 @@ fn main() -> Result<()> {
     let mut fov = 45.0f32;
     let mut shading: Option<usize> = None;
     let mut ev_shift = 0.0f32;
+    let mut sun_size = 1.0f32;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let mut value = || iter.next().map(String::as_str).unwrap_or("");
@@ -43,6 +44,7 @@ fn main() -> Result<()> {
             "--fov" => fov = value().parse().context("--fov")?,
             "--shading" => shading = Some(value().parse().context("--shading")?),
             "--ev" => ev_shift = value().parse().context("--ev")?,
+            "--sun-size" => sun_size = value().parse().context("--sun-size")?,
             "--res" => {
                 let text = value();
                 let (w, h) = text.split_once('x').context("--res wants WxH")?;
@@ -77,6 +79,7 @@ fn main() -> Result<()> {
         kajiya.world_renderer.debug_shading_mode = mode;
     }
     kajiya.world_renderer.ev_shift = ev_shift;
+    kajiya.world_renderer.sun_size_multiplier = sun_size;
 
     let forward = (look_at - camera_pos).normalize();
     let right = forward.cross(Vec3::Y).normalize();

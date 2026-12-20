@@ -20,7 +20,8 @@ use anyhow::{bail, Context, Result};
 use glam::{Mat4, Quat, Vec3, Vec4};
 use kajiya_asset::image::ImageSource;
 use kajiya_asset::mesh::{
-    MeshMaterial, MeshMaterialMap, TexCompressionMode, TexGamma, TexParams, TriangleMesh,
+    MeshMaterial, MeshMaterialFlags, MeshMaterialMap, TexCompressionMode, TexGamma, TexParams,
+    TriangleMesh,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -53,6 +54,10 @@ pub struct LoadOptions {
     /// is visibility gated by behavior XML, so a posed bake without
     /// that gating swings cones and cables off the airframe.
     pub hide_node_prefixes: Vec<String>,
+    /// Skip alpha-blend primitives entirely (diagnostic). Blend
+    /// shells such as livery and decals sit millimetres over the
+    /// airframe and cast patchy shadows through the opaque BLAS.
+    pub drop_blend: bool,
 }
 
 pub struct Loaded {
@@ -472,7 +477,11 @@ fn push_material(
         roughness_mult,
         metalness_factor,
         emissive: fixed(material.get("emissiveFactor"), [0.0; 3]),
-        flags: 0,
+        flags: if material.get("alphaMode").and_then(Value::as_str) == Some("BLEND") {
+            MeshMaterialFlags::MESH_MATERIAL_FLAG_NO_RAY_CAST
+        } else {
+            0
+        },
         map_transforms: [DEFAULT_MAP_TRANSFORM; 4],
     });
     mesh.materials.len() as u32 - 1
@@ -741,7 +750,7 @@ pub fn load_msfs_gltf(
                 // survive through the albedo alpha discard; glass at
                 // alpha 0.01 cannot be represented and is skipped
                 // instead of rendering opaque.
-                if invisible || (blend && alpha < 0.5) {
+                if invisible || (blend && (alpha < 0.5 || options.drop_blend)) {
                     stats.skipped_primitives += 1;
                     continue;
                 }

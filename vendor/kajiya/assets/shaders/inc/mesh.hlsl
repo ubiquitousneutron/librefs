@@ -46,6 +46,7 @@ VertexPacked pack_vertex(Vertex v) {
 }
 
 static const uint MESH_MATERIAL_FLAG_EMISSIVE_USED_AS_LIGHT = 1;
+static const uint MESH_MATERIAL_FLAG_NO_RAY_CAST = 2;
 
 struct MeshMaterial {
     float base_color_mult[4];
