@@ -7,3 +7,4 @@
 *.mesh
 *.image
 /cache
+docs/renders/*.ppm
