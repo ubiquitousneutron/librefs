@@ -104,6 +104,18 @@ pub fn remap(v: f32, a: f32, b: f32) -> f32 {
 
 /// Hash without sine (Dave Hoskins), as in the donor common.wgsl.
 pub fn hash13(p: Vec3) -> f32 {
+    // donor hash13 uses 1031.1031, value_hash uses 0.1031; they differ
+    let mut p = Vec3::new(
+        (p.x * 1031.1031).fract(),
+        (p.y * 1031.1031).fract(),
+        (p.z * 1031.1031).fract(),
+    );
+    let d = p.dot(Vec3::new(p.y, p.z, p.x) + Vec3::new(19.19, 19.19, 19.19));
+    p = p + Vec3::new(d, d, d);
+    ((p.x + p.y) * p.z).fract()
+}
+
+fn value_hash(p: Vec3) -> f32 {
     let mut p = Vec3::new(
         (p.x * 0.1031).fract(),
         (p.y * 0.1031).fract(),
@@ -112,10 +124,6 @@ pub fn hash13(p: Vec3) -> f32 {
     let d = p.dot(Vec3::new(p.y, p.z, p.x) + Vec3::new(19.19, 19.19, 19.19));
     p = p + Vec3::new(d, d, d);
     ((p.x + p.y) * p.z).fract()
-}
-
-fn value_hash(p: Vec3) -> f32 {
-    hash13(p)
 }
 
 /// Tileable value noise, ported from bevy-volumetric-clouds common.wgsl.
@@ -163,7 +171,7 @@ pub fn voronoi(x: Vec3, tile: f32) -> f32 {
                     (p.z + b.z).rem_euclid(tile),
                 );
                 // donor uses a scalar hash offset on all axes
-                let h = hash13(c * 9.731);
+                let h = hash13(c);
                 let r = b - f + Vec3::new(h, h, h);
                 res = res.min(r.dot(r));
             }

@@ -53,15 +53,9 @@ impl Scene {
     pub fn new() -> Self {
         let sun_dir = Vec3::new(-0.55, 0.42, -0.72).norm();
         let mut clouds = Clouds::new(CloudsConfig {
+            // donor defaults exactly, only sun direction follows the scene
             sun_dir,
-            sun_color: Vec3::new(1.0, 0.92, 0.82) * 1.55,
-            coverage: 0.66,
-            detail_strength: 0.38,
-            ambient_top: Vec3::new(149.0, 167.0, 200.0) * (0.85 / 225.0),
-            ambient_bottom: Vec3::new(39.0, 67.0, 87.0) * (0.85 / 225.0),
-            density: 0.06,
-            raymarch_steps: 48,
-            shadow_steps: 8,
+            raymarch_steps: 24,
             ..Default::default()
         });
         clouds.time = 40.0;
@@ -69,6 +63,7 @@ impl Scene {
         ocean.update(12.0);
         let atmosphere = Atmosphere::earth();
         let sky_lut = atmosphere.sky_view_lut(0.4, sun_dir);
+        clouds.sky_hint = Vec3::new(0.30, 0.44, 0.62);
         let coast = ProceduralCoast;
         let (gn, gsize, gmin) = (1024usize, 70_000.0f64, -45_000.0f64);
         let mut gh = vec![0.0f32; gn * gn];
@@ -113,6 +108,14 @@ impl Scene {
         }
     }
 
+    fn sky_color(&self, dir: Vec3) -> Vec3 {
+        // horizon LUT sky is too saturated at full exposure: desaturate
+        // toward luminance and expose lower, donor sky reads pale cyan
+        let c = self.sky_lut.sample(dir) * 3.1;
+        let lum = c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722;
+        c.mix(Vec3::new(lum, lum, lum), 0.42)
+    }
+
     fn shade_terrain(&self, pos: Vec3) -> Vec3 {
         let detail = 0.82 + 0.36 * crate::fbm2(pos.x * 0.004, pos.z * 0.004, 3);
         let albedo = Cdlod::albedo(&self.grid, pos.x as f64, pos.z as f64) * detail;
@@ -126,16 +129,16 @@ impl Scene {
     fn shade_ocean(&self, pos: Vec3, view_dir: Vec3, depth: f32, dist: f32) -> Vec3 {
         let (disp, raw_normal, jacobian_foam) = self.ocean.sample(pos.x, pos.z);
         let fade = smoothstep(9000.0, 900.0, dist);
-        let normal = Vec3::new(raw_normal.x * fade, 1.0, raw_normal.z * fade).norm();
+        let normal = Vec3::new(raw_normal.x * fade * 0.55, 1.0, raw_normal.z * fade * 0.55).norm();
         let bottom = Vec3::new(0.76, 0.70, 0.52);
         let mut color = self.ocean.place.color(depth, bottom);
         let fresnel = 0.02 + 0.98 * (1.0 - clamp(view_dir.dot(normal * -1.0), 0.0, 1.0)).powi(5);
         let reflect_dir = view_dir - normal * (2.0 * view_dir.dot(normal));
-        let sky_reflect = self.sky_lut.sample(reflect_dir);
-        color = color.mix(sky_reflect * 1.6, clamp(fresnel * 1.4, 0.0, 0.92));
+        let sky_reflect = self.sky_color(reflect_dir);
+        color = color.mix(sky_reflect, clamp(fresnel, 0.0, 0.55));
         // sun glitter
         let half = (self.sun_dir - view_dir).norm();
-        let spec = clamp(normal.dot(half), 0.0, 1.0).powf(120.0) * 1.1;
+        let spec = clamp(normal.dot(half), 0.0, 1.0).powf(240.0) * 0.45 * fade;
         color = color + Vec3::new(1.0, 0.95, 0.88) * spec;
         let foam = clamp(
             jacobian_foam.max(shore_foam(
@@ -148,7 +151,10 @@ impl Scene {
             0.0,
             1.0,
         );
-        color.mix(Vec3::new(0.92, 0.95, 0.96), foam * 0.9)
+        color.mix(
+            Vec3::new(0.92, 0.95, 0.96),
+            foam * 0.9 * (0.25 + 0.75 * fade),
+        )
     }
 
     /// Combined coast scene: atmosphere, clouds, CDLOD terrain heightfield,
@@ -231,16 +237,15 @@ impl Scene {
                 let transmittance = self
                     .atmosphere
                     .segment_transmittance(cam.y / 1000.0, dist / 1000.0);
-                let inscatter =
-                    self.sky_lut.sample(dir) * (Vec3::new(1.0, 1.0, 1.0) - transmittance);
-                surface * transmittance + inscatter * 2.2
+                let inscatter = self.sky_color(dir) * (Vec3::new(1.0, 1.0, 1.0) - transmittance);
+                surface * transmittance + inscatter
             }
-            None => self.sky_lut.sample(dir) * 2.2,
+            None => self.sky_color(dir),
         };
 
         // clouds composite over everything behind them
-        let (cloud_light, cloud_t, _) = self.clouds.raymarch(cam, dir, max_dist);
-        color = color * cloud_t + cloud_light * 0.9;
+        let (cloud_light, cloud_t, _) = self.clouds.raymarch_accumulated(cam, dir, max_dist, 8);
+        color = color * cloud_t + cloud_light * 0.52;
         color
     }
 
@@ -250,7 +255,7 @@ impl Scene {
 
     pub fn render_clouds_only(&self, w: usize, h: usize) -> Image {
         let cam = Vec3::new(0.0, 420.0, 0.0);
-        let forward = Vec3::new(-0.35, 0.16, -1.0).norm();
+        let forward = Vec3::new(-0.35, 0.30, -1.0).norm();
         let right = forward.cross(Vec3::new(0.0, 1.0, 0.0)).norm();
         let up = right.cross(forward);
         let tan_y = (60.0f32.to_radians() / 2.0).tan();
@@ -271,9 +276,10 @@ impl Scene {
                             let ndc_x = (2.0 * (x as f32 + 0.5) / w as f32 - 1.0) * aspect * tan_y;
                             let ndc_y = (1.0 - 2.0 * (y as f32 + 0.5) / h as f32) * tan_y;
                             let dir = (forward + right * ndc_x + up * ndc_y).norm();
-                            let sky = scene.sky_lut.sample(dir) * 2.2;
-                            let (light, t, _) = scene.clouds.raymarch(cam, dir, 200_000.0);
-                            *px = sky * t + light * 0.9;
+                            let sky = scene.sky_color(dir);
+                            let (light, t, _) =
+                                scene.clouds.raymarch_accumulated(cam, dir, 200_000.0, 8);
+                            *px = sky * t + light * 0.52;
                         }
                     }
                 });
@@ -294,7 +300,9 @@ impl Scene {
                 let u = (x % (w / 4)) as f32 / (w / 4) as f32;
                 let v = 1.0 - y as f32 / h as f32;
                 let dir = Vec3::new((u - 0.5) * 1.6, (v - 0.28) * 1.1, -1.0).norm();
-                let mut c = self.atmosphere.sky_radiance(0.0, dir, sun) * 2.4;
+                let raw = self.atmosphere.sky_radiance(0.0, dir, sun) * 3.1;
+                let lum = raw.x * 0.2126 + raw.y * 0.7152 + raw.z * 0.0722;
+                let mut c = raw.mix(Vec3::new(lum, lum, lum), 0.42);
                 if dir.y < 0.0 {
                     c = Vec3::new(0.04, 0.06, 0.055) * (1.0 + dir.y);
                 }

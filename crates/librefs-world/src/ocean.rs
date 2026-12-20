@@ -348,12 +348,12 @@ impl WaterPlace {
         match self {
             WaterPlace::DeepOcean => (
                 Vec3::new(0.05, 0.23, 0.35),
-                Vec3::new(0.008, 0.05, 0.11),
+                Vec3::new(0.004, 0.035, 0.09),
                 Vec3::new(0.45, 0.12, 0.05),
             ),
             WaterPlace::Bahamas => (
-                Vec3::new(0.25, 0.80, 0.78),
-                Vec3::new(0.02, 0.30, 0.48),
+                Vec3::new(0.18, 0.72, 0.68),
+                Vec3::new(0.01, 0.22, 0.42),
                 Vec3::new(0.28, 0.07, 0.04),
             ),
             WaterPlace::Mediterranean => (
@@ -378,7 +378,7 @@ impl WaterPlace {
         let (shallow, deep, absorption) = self.palette();
         let transmit = (absorption * -depth_m.max(0.0)).exp();
         let body = shallow.mix(deep, smoothstep(1.0, 25.0, depth_m));
-        body.mix(bottom_albedo * transmit, transmit.max_c() * 0.85)
+        body.mix(bottom_albedo * transmit, transmit.max_c() * 0.55)
     }
 }
 

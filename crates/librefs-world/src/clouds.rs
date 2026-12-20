@@ -42,12 +42,12 @@ impl Default for CloudsConfig {
     fn default() -> Self {
         // donor defaults, config.rs
         Self {
-            raymarch_steps: 64,
-            shadow_steps: 8,
+            raymarch_steps: 12,
+            shadow_steps: 6,
             planet_radius: 6_371_000.0,
             bottom_height: 1250.0,
             top_height: 2400.0,
-            coverage: 0.55,
+            coverage: 0.5,
             detail_strength: 0.27,
             base_edge_softness: 0.1,
             bottom_softness: 0.25,
@@ -59,7 +59,7 @@ impl Default for CloudsConfig {
             scattering_lerp: 0.5,
             ambient_top: Vec3::new(149.0, 167.0, 200.0) * (1.5 / 225.0),
             ambient_bottom: Vec3::new(39.0, 67.0, 87.0) * (1.5 / 225.0),
-            min_transmittance: 0.02,
+            min_transmittance: 0.1,
             base_scale: 1.5,
             detail_scale: 42.0,
             sun_dir: Vec3::new(-0.7, 0.5, 0.75).norm(),
@@ -75,6 +75,7 @@ const WORLEY: usize = 32;
 
 pub struct Clouds {
     pub config: CloudsConfig,
+    pub sky_hint: Vec3,
     atlas: Vec<Vec3>, // rgb per donor render_clouds_atlas
     worley: Vec<f32>, // 32^3 per donor render_clouds_worley
     pub time: f32,
@@ -116,6 +117,7 @@ impl Clouds {
             .collect();
         Self {
             config,
+            sky_hint: Vec3::new(0.35, 0.5, 0.7),
             atlas,
             worley,
             time: 0.0,
@@ -222,7 +224,7 @@ impl Clouds {
         if detail_strength > 0.0 {
             m -= self.cloud_map_detail(pos) * detail_strength * self.config.detail_strength;
         }
-        let coverage = self.weather_coverage(pos);
+        let coverage = self.config.coverage;
         m = smoothstep(0.0, self.config.base_edge_softness, m + coverage - 1.0);
         m *= linearstep(0.0, self.config.bottom_softness, normalized_height);
         clamp(
@@ -267,6 +269,16 @@ impl Clouds {
     /// y up, converted to planet-centred space like the donor. Returns
     /// (scattered light, transmittance, first hit distance).
     pub fn raymarch(&self, origin_m: Vec3, ray_dir: Vec3, max_dist: f32) -> (Vec3, f32, f32) {
+        self.raymarch_seeded(origin_m, ray_dir, max_dist, self.time.fract())
+    }
+
+    pub fn raymarch_seeded(
+        &self,
+        origin_m: Vec3,
+        ray_dir: Vec3,
+        max_dist: f32,
+        jitter_seed: f32,
+    ) -> (Vec3, f32, f32) {
         let wind = self.config.wind_velocity * self.time;
         let origin = origin_m - wind + Vec3::new(0.0, self.config.planet_radius, 0.0);
         let mut start = self.intersect_sphere(ray_dir.y, self.config.bottom_height);
@@ -285,7 +297,7 @@ impl Clouds {
         }
         let steps = self.config.raymarch_steps;
         let step_distance = (end - start) / steps as f32;
-        let jitter = hash13(ray_dir + Vec3::new(self.time.fract(), 0.0, 0.0));
+        let jitter = hash13(ray_dir + Vec3::new(jitter_seed, 0.0, 0.0));
         let mut dist_along = start - step_distance * jitter;
 
         let ray_dot_sun = ray_dir.dot(self.config.sun_dir * -1.0);
@@ -306,20 +318,7 @@ impl Clouds {
                 first_hit = first_hit.min(dist_along);
                 let ambient = self.config.ambient_bottom.mix(self.config.ambient_top, h);
                 let shadow = self.volumetric_shadow(pos);
-                // multi-scattering octaves: each octave widens the phase
-                // lobe and softens extinction, standard Frostbite follow-up
-                let mut sun_light = Vec3::ZERO;
-                let (mut att, mut ext_scale, mut phase_scale) = (1.0f32, 1.0f32, 1.0f32);
-                for _octave in 0..4 {
-                    let powder = 1.0 - (-density * step_distance * 2.0 * ext_scale).exp();
-                    sun_light = sun_light
-                        + self.config.sun_color
-                            * (phase * phase_scale * shadow.powf(ext_scale) * powder * att);
-                    att *= 0.5;
-                    ext_scale *= 0.5;
-                    phase_scale *= 0.5;
-                }
-                let s = (ambient + sun_light) * density;
+                let s = (ambient + self.config.sun_color * (phase * shadow)) * density;
                 let delta_t = (-density * step_distance).exp();
                 scattered = scattered + (s * ((1.0 - delta_t) / density)) * transmittance;
                 transmittance *= delta_t;
@@ -329,7 +328,38 @@ impl Clouds {
             }
             dist_along += step_distance;
         }
+        // donor fog: distant cloud light mixes toward sky so the horizon
+        // layer does not sparkle against the sky
+        let fog_factor = 0.8 - (-1.0e-4 * first_hit.min(max_dist)).exp();
+        let sky_proxy = self.sky_hint;
+        let scattered = scattered.mix(
+            sky_proxy * (1.0 - transmittance),
+            fog_factor.clamp(0.0, 0.8),
+        );
         (scattered, transmittance, first_hit)
+    }
+
+    /// Temporal accumulation equivalent of donor reprojection (0.95):
+    /// average jittered raymarches so single-frame sparkle is gone.
+    pub fn raymarch_accumulated(
+        &self,
+        origin_m: Vec3,
+        ray_dir: Vec3,
+        max_dist: f32,
+        samples: u32,
+    ) -> (Vec3, f32, f32) {
+        let mut light = Vec3::ZERO;
+        let mut t = 0.0;
+        let mut hit = max_dist;
+        for i in 0..samples.max(1) {
+            let seed = (i as f32 * 0.618_034).fract();
+            let (l, tt, hh) = self.raymarch_seeded(origin_m, ray_dir, max_dist, seed);
+            light = light + l;
+            t += tt;
+            hit = hit.min(hh);
+        }
+        let n = samples.max(1) as f32;
+        (light * (1.0 / n), t / n, hit)
     }
 
     /// In-cloud check for the windshield rain and moisture hook.
