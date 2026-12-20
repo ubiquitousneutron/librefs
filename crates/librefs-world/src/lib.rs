@@ -6,6 +6,7 @@
 
 pub mod atmosphere;
 pub mod clouds;
+pub mod dem;
 pub mod meshlet;
 pub mod ocean;
 pub mod render;

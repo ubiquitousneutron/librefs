@@ -1,7 +1,9 @@
 use anyhow::{bail, Result};
 use kajiya::world_renderer::AddMeshOptions;
+use kajiya::world_renderer::InstanceHandle;
 use kajiya_asset::mesh::TriangleMesh;
 use kajiya_simple::*;
+use librefs::anim::AnimRig;
 use librefs::flight::{heading_frame, render_position, FlightSession, ManualControls, Mode};
 use librefs::msfs::add_ground;
 use librefs_physics::input::JoystickMapping;
@@ -14,7 +16,9 @@ use std::path::PathBuf;
 //     [--fixed-dt 0.0167] [--joystick /dev/input/js0] [--scripted]
 //     [--camera-offset forward,right,up] [--model-offset forward,right,down]
 //     [--heading-deg 0] [--ground-half 2000] [--no-ground]
-//     [--resolution 1280x720] [--warmup-frames 0]
+//     [--resolution 1280x720] [--warmup-frames 0] [--anim name.anim.json]
+// With --anim the mesh name is the split bake base name and every
+// part instance follows the flight model gear/flap fractions.
 //
 // Scripted takeoff by default. A joystick switches to manual flight
 // unless --scripted is also given. The aircraft instance transform and
@@ -47,6 +51,7 @@ struct Args {
     ground: bool,
     resolution: [u32; 2],
     warmup_frames: u64,
+    anim_manifest: Option<String>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -68,6 +73,7 @@ fn parse_args() -> Result<Args> {
         ground: true,
         resolution: [1280, 720],
         warmup_frames: 0,
+        anim_manifest: None,
     };
     let mut iter = raw.iter();
     while let Some(arg) = iter.next() {
@@ -91,6 +97,7 @@ fn parse_args() -> Result<Args> {
             "--ground-half" => args.ground_half = value(arg)?.parse()?,
             "--no-ground" => args.ground = false,
             "--warmup-frames" => args.warmup_frames = value(arg)?.parse()?,
+            "--anim" => args.anim_manifest = Some(value(arg)?),
             "--resolution" => {
                 let text = value(arg)?;
                 let (w, h) = text
@@ -185,12 +192,45 @@ fn main() -> Result<()> {
                 .with_resizable(false),
         )?;
 
-    let mesh = kajiya
-        .world_renderer
-        .add_baked_mesh(format!("/cache/{mesh_name}.mesh"), AddMeshOptions::new())?;
-    let aircraft_instance = kajiya
-        .world_renderer
-        .add_instance(mesh, session.render_transform());
+    // One instance for the whole baked mesh, or one per split part
+    // with its keyframed delta applied on top of the aircraft
+    // transform each frame.
+    let rig = match &args.anim_manifest {
+        Some(manifest) => {
+            let path = if manifest.contains('/') {
+                PathBuf::from(manifest)
+            } else {
+                cache_dir.join(manifest)
+            };
+            Some(AnimRig::load(&path)?)
+        }
+        None => None,
+    };
+    let mut aircraft_instances: Vec<(InstanceHandle, Option<usize>)> = Vec::new();
+    match &rig {
+        Some(rig) => {
+            println!("anim rig {} parts", rig.parts.len());
+            for (index, part) in rig.parts.iter().enumerate() {
+                let mesh = kajiya
+                    .world_renderer
+                    .add_baked_mesh(format!("/cache/{}.mesh", part.mesh), AddMeshOptions::new())?;
+                let instance = kajiya.world_renderer.add_instance(
+                    mesh,
+                    session.render_transform() * part.transform(&session.anim),
+                );
+                aircraft_instances.push((instance, Some(index)));
+            }
+        }
+        None => {
+            let mesh = kajiya
+                .world_renderer
+                .add_baked_mesh(format!("/cache/{mesh_name}.mesh"), AddMeshOptions::new())?;
+            let instance = kajiya
+                .world_renderer
+                .add_instance(mesh, session.render_transform());
+            aircraft_instances.push((instance, None));
+        }
+    }
     if args.ground {
         let ground = kajiya
             .world_renderer
@@ -229,8 +269,17 @@ fn main() -> Result<()> {
             frame_dt,
             joystick_state.as_ref().map(|state| (state, &mapping)),
         );
-        ctx.world_renderer
-            .set_instance_transform(aircraft_instance, session.render_transform());
+        let aircraft_transform = session.render_transform();
+        for (instance, part_index) in &aircraft_instances {
+            let transform = match (part_index, &rig) {
+                (Some(index), Some(rig)) => {
+                    aircraft_transform * rig.parts[*index].transform(&session.anim)
+                }
+                _ => aircraft_transform,
+            };
+            ctx.world_renderer
+                .set_instance_transform(*instance, transform);
+        }
 
         let sim = &session.sim;
         let t = sim.state.time_s;

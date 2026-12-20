@@ -14,7 +14,11 @@
 //! the FBW A320 is gear up. Named glTF animations can be posed at a
 //! normalized time through `LoadOptions::pose`, which is how gear
 //! down, flaps, doors and cockpit levers get baked until behavior
-//! XML drives them live.
+//! XML drives them live. `load_msfs_gltf_split` goes further: it
+//! splits the model into one part per animated node (gear legs,
+//! doors, flap and slat segments) baked at a reference pose, each
+//! with keyframed delta transforms, so the renderer moves parts as
+//! instances from the live animation state instead of rebaking.
 
 use anyhow::{bail, Context, Result};
 use glam::{Mat4, Quat, Vec3, Vec4};
@@ -63,6 +67,91 @@ pub struct LoadOptions {
 pub struct Loaded {
     pub mesh: TriangleMesh,
     pub stats: Stats,
+}
+
+/// One named animation driven by a live fraction (gear, flaps).
+/// Normalized animation time is `offset + driver * scale`; geometry
+/// bakes at `reference`, the driver value the part keys are relative
+/// to. Gear on the FBW A320: scale 0.8 (down is frame 160 of 200),
+/// reference 1.0, so a parked aircraft bakes gear down and the keys
+/// swing it up as the driver falls to 0.
+#[derive(Clone, Debug)]
+pub struct SplitAnim {
+    pub driver: String,
+    pub animation: String,
+    pub scale: f32,
+    pub offset: f32,
+    pub reference: f32,
+}
+
+impl SplitAnim {
+    pub fn normalized(&self, driver: f32) -> f32 {
+        (self.offset + driver * self.scale).clamp(0.0, 1.0)
+    }
+}
+
+/// Gear plus flap and slat split for MSFS airliners, animation names
+/// and the 0.8 gear down frame verified against the FlyByWire A32NX
+/// model and behavior XML. Missing animations are reported in stats
+/// and simply produce no parts, so other models degrade to body only
+/// for the drivers they do not have.
+pub fn gear_flap_split() -> Vec<SplitAnim> {
+    let mut out = Vec::new();
+    for animation in ["c_gear", "l_gear", "r_gear"] {
+        out.push(SplitAnim {
+            driver: "gear".into(),
+            animation: animation.into(),
+            scale: 0.8,
+            offset: 0.0,
+            reference: 1.0,
+        });
+    }
+    for animation in [
+        "l_flap_percent_key",
+        "r_flap_percent_key",
+        "l_slat_percent_key",
+        "r_slat_percent_key",
+    ] {
+        out.push(SplitAnim {
+            driver: "flaps".into(),
+            animation: animation.into(),
+            scale: 1.0,
+            offset: 0.0,
+            reference: 0.0,
+        });
+    }
+    out
+}
+
+/// One baked part: the static body (driver None) or the geometry of
+/// one animated node. Keys are (driver value, delta transform from
+/// the reference pose in model space), sampled every 0.1 of driver
+/// travel; the renderer interpolates between them.
+pub struct Part {
+    pub name: String,
+    pub driver: Option<String>,
+    pub node: String,
+    pub mesh: TriangleMesh,
+    pub vertices: usize,
+    pub triangles: usize,
+    pub keys: Vec<(f32, Mat4)>,
+}
+
+pub struct SplitLoaded {
+    pub parts: Vec<Part>,
+    pub stats: Stats,
+}
+
+fn sanitize_node_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
@@ -607,11 +696,75 @@ fn sample_pose(
     Ok(poses)
 }
 
+/// World and bind world transforms for every scene node, traversal
+/// order and parents. Bind transforms matter for skinned vertices:
+/// they are authored in model space, so the mesh node transform
+/// cancelled out of the blended joint matrix is the bind one, even
+/// when the mesh node itself is animated. Cancelling the posed
+/// transform swings gear parts metres off the airframe.
+fn compute_world(
+    root: &Value,
+    roots: &[usize],
+    poses: &HashMap<usize, NodePose>,
+) -> Result<(
+    Vec<Option<Mat4>>,
+    Vec<Option<Mat4>>,
+    Vec<usize>,
+    Vec<Option<usize>>,
+)> {
+    let node_count = array(root, "nodes").len();
+    let mut world: Vec<Option<Mat4>> = vec![None; node_count];
+    let mut world_bind: Vec<Option<Mat4>> = vec![None; node_count];
+    let mut parent: Vec<Option<usize>> = vec![None; node_count];
+    let mut order: Vec<usize> = Vec::new();
+    let mut stack: Vec<(usize, Mat4, Mat4)> = roots
+        .iter()
+        .map(|&i| (i, Mat4::IDENTITY, Mat4::IDENTITY))
+        .collect();
+    while let Some((node_index, parent_xform, parent_bind)) = stack.pop() {
+        let node = array(root, "nodes")
+            .get(node_index)
+            .with_context(|| format!("node {node_index} missing"))?;
+        let xform = parent_xform * node_transform(node, poses.get(&node_index));
+        let xform_bind = parent_bind * node_transform(node, None);
+        world[node_index] = Some(xform);
+        world_bind[node_index] = Some(xform_bind);
+        order.push(node_index);
+        for child in array(node, "children") {
+            if let Some(child) = child.as_u64() {
+                parent[child as usize] = Some(node_index);
+                stack.push((child as usize, xform, xform_bind));
+            }
+        }
+    }
+    Ok((world, world_bind, order, parent))
+}
+
 pub fn load_msfs_gltf(
     path: &Path,
     extra_texture_dirs: &[PathBuf],
     options: &LoadOptions,
 ) -> Result<Loaded> {
+    let mut split = load_msfs_gltf_split(path, extra_texture_dirs, options, &[])?;
+    let part = split.parts.pop().context("no parts loaded")?;
+    Ok(Loaded {
+        mesh: part.mesh,
+        stats: split.stats,
+    })
+}
+
+/// Load with animated nodes split into parts. Vertices follow their
+/// dominant joint (or their mesh node when unskinned) to the deepest
+/// animated ancestor; a triangle goes to the part most of its corners
+/// belong to. Blended skin weights across a part boundary are the
+/// approximation: the part moves rigidly with its node, which is
+/// exact for the rigidly weighted gear and flap geometry this is for.
+pub fn load_msfs_gltf_split(
+    path: &Path,
+    extra_texture_dirs: &[PathBuf],
+    options: &LoadOptions,
+    split: &[SplitAnim],
+) -> Result<SplitLoaded> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {path:?}"))?;
     let (root, binary) = parse_document(&bytes)?;
     let model_dir = path.parent().unwrap_or_else(|| Path::new("."));
@@ -640,13 +793,42 @@ pub fn load_msfs_gltf(
     };
     let textures = TextureSearch::new(model_dir, extra_texture_dirs);
 
-    let mut mesh = TriangleMesh::default();
+    // Split animations bake at their reference driver value; a user
+    // pose for the same animation loses to the split reference.
+    let mut effective = options.clone();
+    if !split.is_empty() {
+        effective
+            .pose
+            .retain(|(name, _)| !split.iter().any(|a| &a.animation == name));
+        for anim in split {
+            effective
+                .pose
+                .push((anim.animation.clone(), anim.normalized(anim.reference)));
+        }
+    }
+    let options = &effective;
+
+    struct PartBuilder {
+        name: String,
+        driver: Option<String>,
+        node_name: String,
+        node: Option<usize>,
+        mesh: TriangleMesh,
+    }
+    let mut parts: Vec<PartBuilder> = vec![PartBuilder {
+        name: "body".into(),
+        driver: None,
+        node_name: "body".into(),
+        node: None,
+        mesh: TriangleMesh::default(),
+    }];
+    let mut part_by_node: HashMap<usize, usize> = HashMap::new();
     let mut stats = Stats {
         bounds_min: [f32::INFINITY; 3],
         bounds_max: [f32::NEG_INFINITY; 3],
         ..Stats::default()
     };
-    let mut material_cache: HashMap<usize, u32> = HashMap::new();
+    let mut material_cache: HashMap<(usize, usize), u32> = HashMap::new();
 
     let scene_index = root.get("scene").and_then(Value::as_u64).unwrap_or(0) as usize;
     let roots: Vec<usize> = array(&root, "scenes")
@@ -664,38 +846,48 @@ pub fn load_msfs_gltf(
     }
 
     let poses = sample_pose(&root, &accessors, options, &mut stats)?;
+    let (world, world_bind, order, parent) = compute_world(&root, &roots, &poses)?;
 
-    // World transforms first: skinned vertices need joint node
-    // transforms, and joints are not ancestors of the mesh node.
-    let node_count = array(&root, "nodes").len();
-    let mut world: Vec<Option<Mat4>> = vec![None; node_count];
-    // Bind world transforms: skinned vertices are authored in model
-    // space, so the mesh node transform cancelled out of the blended
-    // joint matrix is the bind one, even when the mesh node itself
-    // is animated. Cancelling the posed transform swings gear parts
-    // metres off the airframe.
-    let mut world_bind: Vec<Option<Mat4>> = vec![None; node_count];
-    let mut order: Vec<usize> = Vec::new();
-    let mut stack: Vec<(usize, Mat4, Mat4)> = roots
-        .iter()
-        .map(|&i| (i, Mat4::IDENTITY, Mat4::IDENTITY))
-        .collect();
-    while let Some((node_index, parent, parent_bind)) = stack.pop() {
-        let node = array(&root, "nodes")
-            .get(node_index)
-            .with_context(|| format!("node {node_index} missing"))?;
-        let xform = parent * node_transform(node, poses.get(&node_index));
-        let xform_bind = parent_bind * node_transform(node, None);
-        world[node_index] = Some(xform);
-        world_bind[node_index] = Some(xform_bind);
-        order.push(node_index);
-        for child in array(node, "children") {
-            if let Some(child) = child.as_u64() {
-                stack.push((child as usize, xform, xform_bind));
+    // Nodes targeted by a split animation, first driver wins. A
+    // vertex belongs to the deepest animated ancestor of its joint
+    // or mesh node, so wheels follow the gear leg node above them
+    // and gear doors follow their own door node.
+    let mut node_driver: HashMap<usize, String> = HashMap::new();
+    for anim in split {
+        match array(&root, "animations")
+            .iter()
+            .find(|a| a.get("name").and_then(Value::as_str) == Some(anim.animation.as_str()))
+        {
+            Some(animation) => {
+                for channel in array(animation, "channels") {
+                    if let Some(node) = channel
+                        .get("target")
+                        .and_then(|t| t.get("node"))
+                        .and_then(Value::as_u64)
+                    {
+                        node_driver
+                            .entry(node as usize)
+                            .or_insert_with(|| anim.driver.clone());
+                    }
+                }
+            }
+            None => {
+                if !stats.missing_animations.contains(&anim.animation) {
+                    stats.missing_animations.push(anim.animation.clone());
+                }
             }
         }
     }
+    let part_node_of = |mut node: usize| -> Option<usize> {
+        loop {
+            if node_driver.contains_key(&node) {
+                return Some(node);
+            }
+            node = parent.get(node).copied().flatten()?;
+        }
+    };
     let mut skin_cache: HashMap<usize, Vec<Mat4>> = HashMap::new();
+    let mut skin_joints: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut hidden: std::collections::HashSet<usize> = Default::default();
     for node_index in order {
         let node_name = array(&root, "nodes")[node_index]
@@ -756,37 +948,6 @@ pub fn load_msfs_gltf(
                     continue;
                 }
             }
-            let res_material = match material_index {
-                Some(index) => match material_cache.get(&index) {
-                    Some(&cached) => cached,
-                    None => {
-                        let material = array(&root, "materials")
-                            .get(index)
-                            .with_context(|| format!("material {index} missing"))?;
-                        let pushed = push_material(
-                            &mut mesh, &root, material, &textures, options, &mut stats,
-                        );
-                        material_cache.insert(index, pushed);
-                        pushed
-                    }
-                },
-                None => match material_cache.get(&usize::MAX) {
-                    Some(&cached) => cached,
-                    None => {
-                        let pushed = push_material(
-                            &mut mesh,
-                            &root,
-                            &Value::Object(Default::default()),
-                            &textures,
-                            options,
-                            &mut stats,
-                        );
-                        material_cache.insert(usize::MAX, pushed);
-                        pushed
-                    }
-                },
-            };
-
             let attributes = primitive.get("attributes").cloned().unwrap_or(Value::Null);
             let read_attr = |name: &str| -> Result<Vec<Vec<f32>>> {
                 match attributes.get(name).and_then(Value::as_u64) {
@@ -845,11 +1006,23 @@ pub fn load_msfs_gltf(
                             })
                             .collect();
                         skin_cache.insert(skin_index, matrices);
+                        skin_joints.insert(
+                            skin_index,
+                            array(skin, "joints")
+                                .iter()
+                                .map(|j| j.as_u64().unwrap_or(0) as usize)
+                                .collect(),
+                        );
                     }
                     Some(skin_cache[&skin_index].clone())
                 }
                 _ => None,
             };
+            let joint_nodes: Vec<usize> = node
+                .get("skin")
+                .and_then(Value::as_u64)
+                .and_then(|skin| skin_joints.get(&(skin as usize)).cloned())
+                .unwrap_or_default();
             let blend_matrix = |vertex: usize| -> Option<Mat4> {
                 let matrices = joint_matrices.as_ref()?;
                 let joint_row = joints.get(vertex)?;
@@ -955,8 +1128,18 @@ pub fn load_msfs_gltf(
                     used.push(index as usize);
                 }
             }
-            let base_index = mesh.positions.len() as u32;
+            // Pose every referenced vertex once, tagged with the
+            // part it belongs to, then emit triangles into parts.
+            struct Vert {
+                pos: [f32; 3],
+                normal: [f32; 3],
+                tangent: [f32; 4],
+                uv: [f32; 2],
+                color: [f32; 4],
+                part: usize,
+            }
             let normal_matrix = xform.inverse().transpose();
+            let mut verts: HashMap<usize, Vert> = HashMap::new();
             for &i in &used {
                 let position = &positions[i];
                 // MSFS optimized skinned vertices are authored in
@@ -993,8 +1176,6 @@ pub fn load_msfs_gltf(
                     stats.bounds_min[axis] = stats.bounds_min[axis].min(pos[axis]);
                     stats.bounds_max[axis] = stats.bounds_max[axis].max(pos[axis]);
                 }
-                mesh.positions.push(pos.into());
-
                 let normal = normals
                     .get(i)
                     .map(|n| Vec3::new(n[0], *n.get(1).unwrap_or(&0.0), *n.get(2).unwrap_or(&0.0)))
@@ -1009,8 +1190,6 @@ pub fn load_msfs_gltf(
                 } else {
                     Vec3::Y
                 };
-                mesh.normals.push(normal.into());
-
                 let tangent = tangents.get(i).map(|t| {
                     Vec4::new(
                         t[0],
@@ -1037,47 +1216,236 @@ pub fn load_msfs_gltf(
                     }
                     None => normal.any_orthonormal_vector().extend(1.0),
                 };
-                mesh.tangents.push(tangent.into());
-
                 let uv = uvs.get(i);
-                mesh.uvs.push([
-                    uv.map(|v| v[0]).unwrap_or(0.0),
-                    uv.and_then(|v| v.get(1).copied()).unwrap_or(0.0),
-                ]);
                 let color = colors.get(i);
-                mesh.colors.push([
-                    color.map(|v| v[0]).unwrap_or(1.0).clamp(0.0, 1.0),
-                    color
-                        .and_then(|v| v.get(1).copied())
-                        .unwrap_or(1.0)
-                        .clamp(0.0, 1.0),
-                    color
-                        .and_then(|v| v.get(2).copied())
-                        .unwrap_or(1.0)
-                        .clamp(0.0, 1.0),
-                    color
-                        .and_then(|v| v.get(3).copied())
-                        .unwrap_or(1.0)
-                        .clamp(0.0, 1.0),
-                ]);
-                mesh.material_ids.push(res_material);
+                // Dominant joint decides the part; unskinned or
+                // weightless vertices follow their mesh node.
+                let owner = if joint_matrices.is_some() {
+                    let joint_row = joints.get(i);
+                    let weight_row = weights.get(i);
+                    let mut best: Option<(f32, usize)> = None;
+                    for part in 0..4 {
+                        let weight = match weight_row {
+                            Some(row) if row.len() == 1 => {
+                                if part == 0 {
+                                    row[0]
+                                } else {
+                                    0.0
+                                }
+                            }
+                            Some(row) => row.get(part).copied().unwrap_or(0.0),
+                            None => {
+                                if part == 0 {
+                                    1.0
+                                } else {
+                                    0.0
+                                }
+                            }
+                        };
+                        let joint = joint_row
+                            .and_then(|row| row.get(part).copied())
+                            .unwrap_or(0.0) as usize;
+                        if weight > 0.0 && best.map(|(w, _)| weight > w).unwrap_or(true) {
+                            if let Some(&joint_node) = joint_nodes.get(joint) {
+                                best = Some((weight, joint_node));
+                            }
+                        }
+                    }
+                    best.map(|(_, joint_node)| joint_node).unwrap_or(node_index)
+                } else {
+                    node_index
+                };
+                let part = match part_node_of(owner) {
+                    Some(part_node) => match part_by_node.get(&part_node) {
+                        Some(&index) => index,
+                        None => {
+                            let driver = node_driver[&part_node].clone();
+                            let node_name = array(&root, "nodes")[part_node]
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("node")
+                                .to_owned();
+                            parts.push(PartBuilder {
+                                name: format!("{}-{}", driver, sanitize_node_name(&node_name)),
+                                driver: Some(driver),
+                                node_name,
+                                node: Some(part_node),
+                                mesh: TriangleMesh::default(),
+                            });
+                            let index = parts.len() - 1;
+                            part_by_node.insert(part_node, index);
+                            index
+                        }
+                    },
+                    None => 0,
+                };
+                verts.insert(
+                    i,
+                    Vert {
+                        pos: pos.into(),
+                        normal: normal.into(),
+                        tangent: tangent.into(),
+                        uv: [
+                            uv.map(|v| v[0]).unwrap_or(0.0),
+                            uv.and_then(|v| v.get(1).copied()).unwrap_or(0.0),
+                        ],
+                        color: [
+                            color.map(|v| v[0]).unwrap_or(1.0).clamp(0.0, 1.0),
+                            color
+                                .and_then(|v| v.get(1).copied())
+                                .unwrap_or(1.0)
+                                .clamp(0.0, 1.0),
+                            color
+                                .and_then(|v| v.get(2).copied())
+                                .unwrap_or(1.0)
+                                .clamp(0.0, 1.0),
+                            color
+                                .and_then(|v| v.get(3).copied())
+                                .unwrap_or(1.0)
+                                .clamp(0.0, 1.0),
+                        ],
+                        part,
+                    },
+                );
             }
-            stats.triangles += indices.len() / 3;
-            mesh.indices.extend(
-                indices
-                    .iter()
-                    .map(|index| remap[*index as usize] + base_index),
-            );
+
+            // Materials resolve per part: each part mesh carries its
+            // own material and map lists into the bake cache.
+            let mut part_material: HashMap<usize, u32> = HashMap::new();
+            for vert in verts.values() {
+                if part_material.contains_key(&vert.part) {
+                    continue;
+                }
+                let key = (vert.part, material_index.unwrap_or(usize::MAX));
+                let resolved = match material_cache.get(&key) {
+                    Some(&cached) => cached,
+                    None => {
+                        let material = match material_index {
+                            Some(index) => array(&root, "materials")
+                                .get(index)
+                                .with_context(|| format!("material {index} missing"))?
+                                .clone(),
+                            None => Value::Object(Default::default()),
+                        };
+                        let pushed = push_material(
+                            &mut parts[vert.part].mesh,
+                            &root,
+                            &material,
+                            &textures,
+                            options,
+                            &mut stats,
+                        );
+                        material_cache.insert(key, pushed);
+                        pushed
+                    }
+                };
+                part_material.insert(vert.part, resolved);
+            }
+
+            let mut emitted: HashMap<(usize, usize), u32> = HashMap::new();
+            for triangle in indices.chunks_exact(3) {
+                let corners = [
+                    verts[&(triangle[0] as usize)].part,
+                    verts[&(triangle[1] as usize)].part,
+                    verts[&(triangle[2] as usize)].part,
+                ];
+                let part = if corners[1] == corners[2] {
+                    corners[1]
+                } else {
+                    corners[0]
+                };
+                for &index in triangle {
+                    let index = index as usize;
+                    let key = (part, index);
+                    let slot = match emitted.get(&key) {
+                        Some(&slot) => slot,
+                        None => {
+                            let vert = &verts[&index];
+                            let mesh = &mut parts[part].mesh;
+                            let slot = mesh.positions.len() as u32;
+                            mesh.positions.push(vert.pos);
+                            mesh.normals.push(vert.normal);
+                            mesh.tangents.push(vert.tangent);
+                            mesh.uvs.push(vert.uv);
+                            mesh.colors.push(vert.color);
+                            mesh.material_ids.push(part_material[&part]);
+                            emitted.insert(key, slot);
+                            slot
+                        }
+                    };
+                    parts[part].mesh.indices.push(slot);
+                }
+                stats.triangles += 1;
+            }
         }
     }
 
-    stats.vertices = mesh.positions.len();
-    stats.materials = mesh.materials.len();
-    stats.maps = mesh.maps.len();
+    // Keyframe each animated part against its driver: sample the
+    // whole model at driver values 0.0..=1.0 (other drivers held at
+    // reference) and record the part node delta from reference.
+    let mut world_by_driver: HashMap<(String, usize), Vec<Option<Mat4>>> = HashMap::new();
+    let mut out_parts: Vec<Part> = Vec::new();
+    for builder in parts {
+        if builder.mesh.indices.is_empty() {
+            continue;
+        }
+        let keys = match (&builder.driver, builder.node) {
+            (Some(driver), Some(node)) => {
+                let mut keys = Vec::new();
+                for sample in 0..=10usize {
+                    let value = sample as f32 / 10.0;
+                    let cache_key = (driver.clone(), sample);
+                    if !world_by_driver.contains_key(&cache_key) {
+                        let mut sample_options = options.clone();
+                        sample_options
+                            .pose
+                            .retain(|(name, _)| !split.iter().any(|a| &a.animation == name));
+                        for anim in split {
+                            let driver_value = if &anim.driver == driver {
+                                value
+                            } else {
+                                anim.reference
+                            };
+                            sample_options
+                                .pose
+                                .push((anim.animation.clone(), anim.normalized(driver_value)));
+                        }
+                        let mut sample_stats = Stats::default();
+                        let sample_poses =
+                            sample_pose(&root, &accessors, &sample_options, &mut sample_stats)?;
+                        let (sample_world, _, _, _) = compute_world(&root, &roots, &sample_poses)?;
+                        world_by_driver.insert(cache_key.clone(), sample_world);
+                    }
+                    let sample_world = &world_by_driver[&cache_key];
+                    let delta = sample_world[node].unwrap_or(Mat4::IDENTITY)
+                        * world[node].unwrap_or(Mat4::IDENTITY).inverse();
+                    keys.push((value, delta));
+                }
+                keys
+            }
+            _ => vec![(0.0, Mat4::IDENTITY)],
+        };
+        out_parts.push(Part {
+            vertices: builder.mesh.positions.len(),
+            triangles: builder.mesh.indices.len() / 3,
+            name: builder.name,
+            driver: builder.driver,
+            node: builder.node_name,
+            mesh: builder.mesh,
+            keys,
+        });
+    }
+
+    stats.vertices = out_parts.iter().map(|part| part.vertices).sum();
+    stats.materials = out_parts.iter().map(|part| part.mesh.materials.len()).sum();
+    stats.maps = out_parts.iter().map(|part| part.mesh.maps.len()).sum();
     if stats.vertices == 0 || stats.triangles == 0 {
         bail!("no triangles loaded from {path:?}");
     }
-    Ok(Loaded { mesh, stats })
+    Ok(SplitLoaded {
+        parts: out_parts,
+        stats,
+    })
 }
 
 /// Flat concrete quad under the model, for stand shots before terrain
@@ -1220,6 +1588,66 @@ mod tests {
         // 90 degree swing about z takes +x to +y and +y to -x.
         assert!((posed.stats.bounds_min[0] + 1.0).abs() < 0.001);
         assert!((posed.stats.bounds_max[1] - 1.0).abs() < 0.001);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn split_animated_node_into_part() {
+        let dir = std::env::temp_dir().join(format!("librefs-msfs-split-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = write_model(&dir);
+        // rename node 1 and give it the swing animation instead of
+        // node 0: body stays static, node 1 becomes a flap part
+        let mut json: Value = serde_json::from_slice(&std::fs::read(&model).unwrap()).unwrap();
+        json["nodes"][0] = serde_json::json!({"name": "body", "mesh": 0});
+        json["nodes"][1] = serde_json::json!({"name": "FLAP_left", "mesh": 0});
+        json["animations"][0]["name"] = serde_json::json!("l_flap_percent_key");
+        json["animations"][0]["channels"][0]["target"]["node"] = serde_json::json!(1);
+        std::fs::write(&model, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        let split = vec![SplitAnim {
+            driver: "flaps".into(),
+            animation: "l_flap_percent_key".into(),
+            scale: 1.0,
+            offset: 0.0,
+            reference: 0.0,
+        }];
+        let loaded = load_msfs_gltf_split(&model, &[], &LoadOptions::default(), &split).unwrap();
+        assert_eq!(loaded.parts.len(), 2);
+        let body = &loaded.parts[0];
+        assert_eq!(body.name, "body");
+        assert_eq!(body.triangles, 1);
+        let flap = &loaded.parts[1];
+        assert_eq!(flap.name, "flaps-FLAP_left");
+        assert_eq!(flap.driver.as_deref(), Some("flaps"));
+        assert_eq!(flap.triangles, 1);
+        assert_eq!(flap.keys.len(), 11);
+        // reference key is identity, full flap key is the 90 degree
+        // swing, half travel is 45 degrees
+        let at = |value: f32| {
+            flap.keys
+                .iter()
+                .find(|(t, _)| (*t - value).abs() < 1e-6)
+                .unwrap()
+                .1
+                .transform_point3(Vec3::X)
+        };
+        assert!((at(0.0) - Vec3::X).length() < 1e-5);
+        assert!((at(1.0) - Vec3::Y).length() < 1e-4, "full {:?}", at(1.0));
+        assert!((at(0.5).x - 0.5f32.sqrt()).abs() < 1e-4);
+
+        // preset on a model without those animations: body only,
+        // every missing animation reported, nothing invented
+        let loaded =
+            load_msfs_gltf_split(&model, &[], &LoadOptions::default(), &gear_flap_split()).unwrap();
+        assert!(loaded
+            .stats
+            .missing_animations
+            .contains(&"c_gear".to_string()));
+        assert!(loaded
+            .parts
+            .iter()
+            .any(|p| p.driver.as_deref() == Some("flaps")));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

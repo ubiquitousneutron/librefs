@@ -4,3 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "terrain, clouds, atmosphere, ocean and meshlets for librefs"
 license = "MIT OR Apache-2.0"
+
+[dependencies]
+png = "0.17"
+ureq = "2"

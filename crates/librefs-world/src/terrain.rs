@@ -1,7 +1,8 @@
 //! CDLOD terrain after fintelia/terra (Apache-2.0): quadtree node
 //! selection by range, geomorphing between levels, patch meshes with
-//! skirts, DEM tile sampling and airport flattening. The height source
-//! is procedural here; a DEM tile set plugs into the same trait.
+//! skirts and airport flattening. Height sources plug into one trait:
+//! `ProceduralCoast` is the fallback, `crate::dem::DemTerrain` serves
+//! real terrarium/SRTM elevation with the coast behind it.
 
 use crate::{clamp, fbm2, mix, smoothstep, Vec3};
 
@@ -13,7 +14,8 @@ pub trait HeightSource {
     }
 }
 
-/// Procedural coast used until DEM tiles land: ridged mountains inland,
+/// Procedural coast, the fallback where no DEM tile is loaded:
+/// ridged mountains inland,
 /// shelf falling into the sea, so shore foam and place colour have real
 /// bathymetry to work against.
 pub struct ProceduralCoast;

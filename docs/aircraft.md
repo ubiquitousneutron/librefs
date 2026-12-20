@@ -9,11 +9,13 @@ committed; bake reads it in place.
 ```
 bake <model.gltf> <cache-dir> [name] [--ground] [--ground-y Y]
      [--gear-down] [--pose name=0.8,...] [--hide PREFIX,...]
+     [--split-anim] [--split driver=anim:scale:offset:reference,...]
      [--no-comp] [--white] [--no-normal] [--drop-blend]
      [--texture-dir <dir>]... [--stats-only]
 view <cache-dir> <mesh> <kajiya-dir> [--mesh name]...
      [--camera x,y,z] [--look x,y,z] [--fov deg] [--res WxH]
      [--shading 0..5] [--sun x,y,z] [--sun-size N] [--ev shift]
+     [--anim name.anim.json] [--gear 0..1] [--flaps 0..1]
 ```
 
 Exterior LOD02 bakes to 159,952 vertices and 157,479 triangles with
@@ -41,6 +43,30 @@ gear nodes with cancel transforms and is visibility gated by
 behavior XML templates. Without that gating a gear pose swings it
 metres off the airframe, so stand bakes hide it by node prefix:
 `--hide CONE_,CHOCKS_,GROUND_,CH_`.
+
+## Split animated parts
+
+`bake --split-anim` splits the model into one baked mesh per
+animated node instead of one posed mesh: body, each gear leg and
+door node, each flap, slat and fairing segment. Vertices follow
+their dominant joint to the deepest animated ancestor, so wheels
+follow the gear leg above them. Geometry bakes at the reference
+pose (gear down at 0.8 normalized, flaps up), ground equipment
+hides by default, and `<name>.anim.json` beside the part meshes
+carries keyframed delta transforms per part at driver values
+0.0 to 1.0 in 0.1 steps. Drivers are the `AnimState` fields:
+gear drives c_gear, l_gear and r_gear at scale 0.8, flaps drives
+l/r_flap_percent_key and l/r_slat_percent_key at scale 1. Other
+animations split the same way with `--split
+driver=anim:scale:offset:reference`. Missing animations are
+reported and produce no parts.
+
+`view --anim <name>.anim.json --gear 0 --flaps 1` instances every
+part at those fractions; `fly --anim` does the same per frame from
+the flight model, so gear retracts and flaps travel as geometry
+at cfg actuation rates. Part motion is rigid per node, exact for
+rigidly weighted gear and flap geometry; skin weights blended
+across a part boundary follow their dominant joint.
 
 Skinned vertices are authored in model space. The mesh node
 transform cancelled out of the blended joint matrix is the bind

@@ -1,15 +1,89 @@
+use librefs_world::dem::{Airport, DemTerrain};
 use librefs_world::render::{timed, Scene};
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
+// world-render [out-dir] [--dem lat,lon,zoom] [--cache dir]
+//              [--airport name,lat,lon,elev_m,radius_m]... [--offline]
+// Without --dem the height source is the procedural coast. With it,
+// terrarium tiles around lat/lon fill the grid, fetched into the
+// cache dir (default ~/.cache/librefs/dem) unless --offline, and
+// airports flatten to field elevation.
 fn main() {
-    let out_dir = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "docs/renders".into());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut out_dir = "docs/renders".to_string();
+    let mut dem_spec: Option<(f64, f64, u32)> = None;
+    let mut cache_dir: Option<PathBuf> = None;
+    let mut airports: Vec<Airport> = Vec::new();
+    let mut offline = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let mut value = |name: &str| {
+            iter.next()
+                .cloned()
+                .unwrap_or_else(|| panic!("{name} needs a value"))
+        };
+        match arg.as_str() {
+            "--dem" => {
+                let parts: Vec<f64> = value(arg)
+                    .split(',')
+                    .map(|p| p.trim().parse().expect("--dem lat,lon,zoom"))
+                    .collect();
+                assert_eq!(parts.len(), 3, "--dem lat,lon,zoom");
+                dem_spec = Some((parts[0], parts[1], parts[2] as u32));
+            }
+            "--cache" => cache_dir = Some(PathBuf::from(value(arg))),
+            "--offline" => offline = true,
+            "--airport" => {
+                let spec = value(arg);
+                let parts: Vec<&str> = spec.split(',').collect();
+                assert_eq!(parts.len(), 5, "--airport name,lat,lon,elev_m,radius_m");
+                airports.push(Airport {
+                    name: parts[0].to_string(),
+                    lat: parts[1].trim().parse().expect("airport lat"),
+                    lon: parts[2].trim().parse().expect("airport lon"),
+                    elevation_m: parts[3].trim().parse().expect("airport elev"),
+                    radius_m: parts[4].trim().parse().expect("airport radius"),
+                });
+            }
+            _ => out_dir = arg.clone(),
+        }
+    }
     std::fs::create_dir_all(&out_dir).unwrap();
-    let (scene, t) = timed("scene init (luts, cloud noise, ocean fft)", Scene::new);
     let mut report = String::new();
-    writeln!(report, "{t}").unwrap();
-    eprintln!("{t}");
+
+    let (scene, init_note) = match dem_spec {
+        Some((lat, lon, zoom)) => {
+            let cache_dir = cache_dir.unwrap_or_else(|| {
+                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                PathBuf::from(home).join(".cache/librefs/dem")
+            });
+            let mut dem = DemTerrain::new(lat, lon, zoom);
+            dem.airports = airports;
+            // grid spans -45 km to +25 km on both axes around origin
+            let (stats, t) = timed("dem ensure_area", || {
+                dem.ensure_area(lat, lon, 52_000.0, &cache_dir, !offline)
+            });
+            let ((scene, counts), t2) = timed("scene init (dem grid)", || Scene::with_dem(&dem));
+            let note = format!(
+                "dem origin {lat},{lon} zoom {zoom} tiles loaded {} fetched {} cache {} missing {} grid samples dem {} fallback {} airports {} ({t}, {t2})",
+                stats.tiles_loaded,
+                stats.fetched,
+                stats.from_cache,
+                stats.missing,
+                counts.0,
+                counts.1,
+                dem.airports.len()
+            );
+            (scene, note)
+        }
+        None => {
+            let (scene, t) = timed("scene init (luts, cloud noise, ocean fft)", Scene::new);
+            (scene, t)
+        }
+    };
+    writeln!(report, "{init_note}").unwrap();
+    eprintln!("{init_note}");
 
     let mut save = |name: &str, img: &librefs_world::Image, extra: &str, report: &mut String| {
         eprintln!("rendered {name}");

@@ -66,7 +66,8 @@ forward/right/down convert to the Y up renderer frame and the MSFS
 glTF model axes (nose +Z, right wing -X, origin at the cfg datum, so
 the model offset comes from the cfg CG position).
 
-The `fly` bin is the main path: baked mesh in, chase camera, flat
+The `fly` bin is the main path: baked mesh (or split part rig with
+`--anim`) in, chase camera, flat
 ground quad baked through the same asset pipe until the terra track
 lands, per second frame log with IAS, altitude, pitch and the
 animation state, liftoff and result lines, nonzero exit if a scripted
@@ -105,9 +106,11 @@ mottling; neither is physics.
   WASM host track. Gear and flap actuation rates are modelled.
 - Joystick is Linux only so far, mapping is fixed defaults, and it
   has not been tested on real hardware yet.
-- The baked aircraft mesh is still one bind pose instance, so gear
-  and flaps do not move visually yet. `AnimState` carries the real
-  actuated fractions every frame and is logged and tested; splitting
-  the loader output into animated nodes is what consumes it next.
+- Gear and flaps move visually when the aircraft is baked with
+  `bake --split-anim` and flown with `fly --anim`: part instances
+  follow `AnimState` fractions through keyframed node deltas.
+  Elevator, aileron, rudder and spoiler fractions are published
+  but their animations are not in the default split preset yet;
+  `--split` can add them per model.
 - Ground in `fly` is a flat quad, not a runway. Terrain, airport
   flatten and ground elevation come with the world track.
