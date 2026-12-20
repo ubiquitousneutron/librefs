@@ -10,9 +10,11 @@
 //! reads the JSON directly and emits a kajiya `TriangleMesh`, so the
 //! existing pack and image pipeline bakes it unchanged. Textures are
 //! resolved beside the model and in the sibling TEXTURE folder, the
-//! layout MSFS packages use. Skinning bakes in bind pose; animation
-//! and behavior are not applied yet, so gear and control surfaces sit
-//! in their modelled static pose.
+//! layout MSFS packages use. Skinning bakes in bind pose, which for
+//! the FBW A320 is gear up. Named glTF animations can be posed at a
+//! normalized time through `LoadOptions::pose`, which is how gear
+//! down, flaps, doors and cockpit levers get baked until behavior
+//! XML drives them live.
 
 use anyhow::{bail, Context, Result};
 use glam::{Mat4, Quat, Vec3, Vec4};
@@ -32,8 +34,25 @@ pub struct Stats {
     pub maps: usize,
     pub skipped_primitives: usize,
     pub missing_textures: usize,
+    pub posed_animations: usize,
+    pub missing_animations: Vec<String>,
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct LoadOptions {
+    /// Animation name to normalized time in 0..=1 over its key range.
+    pub pose: Vec<(String, f32)>,
+    /// Material isolation switches for render debugging.
+    pub no_comp: bool,
+    pub white_albedo: bool,
+    pub no_normal: bool,
+    /// Node name prefixes to skip with their subtree. Ground
+    /// equipment hangs under gear nodes with cancel transforms and
+    /// is visibility gated by behavior XML, so a posed bake without
+    /// that gating swings cones and cables off the airframe.
+    pub hide_node_prefixes: Vec<String>,
 }
 
 pub struct Loaded {
@@ -351,6 +370,7 @@ fn push_material(
     root: &Value,
     material: &Value,
     textures: &TextureSearch,
+    options: &LoadOptions,
     stats: &mut Stats,
 ) -> u32 {
     let pbr = material.get("pbrMetallicRoughness");
@@ -364,10 +384,32 @@ fn push_material(
             }
         }
     };
-    let albedo = resolve(pbr.and_then(|p| p.get("baseColorTexture")));
-    let comp = resolve(pbr.and_then(|p| p.get("metallicRoughnessTexture")));
-    let normal = resolve(material.get("normalTexture"));
+    let albedo = if options.white_albedo {
+        None
+    } else {
+        resolve(pbr.and_then(|p| p.get("baseColorTexture")))
+    };
+    let comp = if options.no_comp {
+        None
+    } else {
+        resolve(pbr.and_then(|p| p.get("metallicRoughnessTexture")))
+    };
+    let normal = if options.no_normal {
+        None
+    } else {
+        resolve(material.get("normalTexture"))
+    };
     let emissive_tex = resolve(material.get("emissiveTexture"));
+    // VC display surfaces carry no texture of their own: panel.cfg
+    // names them by material and the gauge host paints them. Until
+    // that host exists they are dark glass, not white cards.
+    let is_display = pbr.and_then(|p| p.get("baseColorTexture")).is_none()
+        && material
+            .get("extensions")
+            .and_then(|ext| ext.get("ASOBO_tags"))
+            .and_then(|tags| tags.get("tags"))
+            .and_then(Value::as_array)
+            .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some("Collision")));
 
     let normal_map = match normal {
         Some(path) => image_map(path, TexGamma::Linear, TexCompressionMode::Rg, None),
@@ -401,14 +443,31 @@ fn push_material(
     // MSFS materials omit the factors and let COMP drive them. Without
     // a COMP texture the glTF defaults (metal 1) would make paint a
     // mirror, so fall back to painted dielectric instead.
-    let roughness_mult = factor("roughnessFactor", if has_comp { 1.0 } else { 0.6 });
-    let metalness_factor = factor("metallicFactor", if has_comp { 1.0 } else { 0.0 });
+    let roughness_mult = if options.no_comp {
+        0.35
+    } else if is_display {
+        0.25
+    } else {
+        factor("roughnessFactor", if has_comp { 1.0 } else { 0.6 })
+    };
+    let metalness_factor = if options.no_comp {
+        0.0
+    } else {
+        factor("metallicFactor", if has_comp { 1.0 } else { 0.0 })
+    };
+    let base_color_mult = if is_display {
+        [0.015, 0.015, 0.02, 1.0]
+    } else if options.white_albedo {
+        [1.0; 4]
+    } else {
+        fixed(pbr.and_then(|p| p.get("baseColorFactor")), [1.0; 4])
+    };
 
     let map_base = mesh.maps.len() as u32;
     mesh.maps
         .extend([normal_map, spec_map, albedo_map, emissive_map]);
     mesh.materials.push(MeshMaterial {
-        base_color_mult: fixed(pbr.and_then(|p| p.get("baseColorFactor")), [1.0; 4]),
+        base_color_mult,
         maps: [map_base, map_base + 1, map_base + 2, map_base + 3],
         roughness_mult,
         metalness_factor,
@@ -419,21 +478,132 @@ fn push_material(
     mesh.materials.len() as u32 - 1
 }
 
-fn node_transform(node: &Value) -> Mat4 {
-    if let Some(matrix) = node.get("matrix") {
-        return Mat4::from_cols_array(&fixed::<16>(Some(matrix), [0.0; 16]));
-    }
-    let translation = Vec3::from(fixed(node.get("translation"), [0.0; 3]));
-    let rotation = fixed(node.get("rotation"), [0.0, 0.0, 0.0, 1.0]);
-    let scale = Vec3::from(fixed(node.get("scale"), [1.0; 3]));
-    Mat4::from_scale_rotation_translation(
-        scale,
-        Quat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]).normalize(),
-        translation,
-    )
+#[derive(Default, Clone, Copy)]
+struct NodePose {
+    translation: Option<Vec3>,
+    rotation: Option<Quat>,
+    scale: Option<Vec3>,
 }
 
-pub fn load_msfs_gltf(path: &Path, extra_texture_dirs: &[PathBuf]) -> Result<Loaded> {
+fn node_transform(node: &Value, pose: Option<&NodePose>) -> Mat4 {
+    if pose.is_none() {
+        if let Some(matrix) = node.get("matrix") {
+            return Mat4::from_cols_array(&fixed::<16>(Some(matrix), [0.0; 16]));
+        }
+    }
+    let translation = pose
+        .and_then(|p| p.translation)
+        .unwrap_or_else(|| Vec3::from(fixed(node.get("translation"), [0.0; 3])));
+    let rotation = pose.and_then(|p| p.rotation).unwrap_or_else(|| {
+        let r = fixed(node.get("rotation"), [0.0, 0.0, 0.0, 1.0]);
+        Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize()
+    });
+    let scale = pose
+        .and_then(|p| p.scale)
+        .unwrap_or_else(|| Vec3::from(fixed(node.get("scale"), [1.0; 3])));
+    Mat4::from_scale_rotation_translation(scale, rotation, translation)
+}
+
+/// Sample the requested animations into per-node TRS overrides.
+/// Normalized time maps over each animation's own key range, so
+/// gear at 0.8 is frame 160 of the 200-frame FBW gear cycle, the
+/// down-locked frame its behavior XML computes.
+fn sample_pose(
+    root: &Value,
+    accessors: &Accessors,
+    options: &LoadOptions,
+    stats: &mut Stats,
+) -> Result<HashMap<usize, NodePose>> {
+    let mut poses: HashMap<usize, NodePose> = HashMap::new();
+    for (name, normalized) in &options.pose {
+        let Some(animation) = array(root, "animations")
+            .iter()
+            .find(|anim| anim.get("name").and_then(Value::as_str) == Some(name.as_str()))
+        else {
+            stats.missing_animations.push(name.clone());
+            continue;
+        };
+        stats.posed_animations += 1;
+        let samplers = array(animation, "samplers");
+        for channel in array(animation, "channels") {
+            let sampler = &samplers[channel
+                .get("sampler")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize];
+            let target = channel.get("target").cloned().unwrap_or(Value::Null);
+            let node = target.get("node").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let path = target.get("path").and_then(Value::as_str).unwrap_or("");
+            let times: Vec<f32> = accessors
+                .read_attribute(
+                    sampler.get("input").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    "",
+                )?
+                .iter()
+                .map(|row| row[0])
+                .collect();
+            let values = accessors.read_attribute(
+                sampler.get("output").and_then(Value::as_u64).unwrap_or(0) as usize,
+                "",
+            )?;
+            if times.is_empty() || values.is_empty() {
+                continue;
+            }
+            let start = times[0];
+            let end = *times.last().unwrap();
+            let time = start + normalized.clamp(0.0, 1.0) * (end - start);
+            let upper = if times.len() < 2 {
+                0
+            } else {
+                times.partition_point(|t| *t <= time).clamp(1, times.len() - 1)
+            };
+            let lower = upper.saturating_sub(1);
+            let span = times[upper] - times[lower];
+            let step = sampler.get("interpolation").and_then(Value::as_str) == Some("STEP");
+            let frac = if step || span <= 1e-6 {
+                0.0
+            } else {
+                ((time - times[lower]) / span).clamp(0.0, 1.0)
+            };
+            let at = |row: &[f32], i: usize, fallback: f32| row.get(i).copied().unwrap_or(fallback);
+            let a = &values[lower.min(values.len() - 1)];
+            let b = &values[upper.min(values.len() - 1)];
+            let pose = poses.entry(node).or_default();
+            match path {
+                "translation" => {
+                    pose.translation = Some(
+                        Vec3::new(at(a, 0, 0.0), at(a, 1, 0.0), at(a, 2, 0.0)).lerp(
+                            Vec3::new(at(b, 0, 0.0), at(b, 1, 0.0), at(b, 2, 0.0)),
+                            frac,
+                        ),
+                    );
+                }
+                "rotation" => {
+                    let qa = Quat::from_xyzw(at(a, 0, 0.0), at(a, 1, 0.0), at(a, 2, 0.0), at(a, 3, 1.0))
+                        .normalize();
+                    let qb = Quat::from_xyzw(at(b, 0, 0.0), at(b, 1, 0.0), at(b, 2, 0.0), at(b, 3, 1.0))
+                        .normalize();
+                    pose.rotation = Some(qa.slerp(qb, frac));
+                }
+                "scale" => {
+                    pose.scale = Some(
+                        Vec3::new(at(a, 0, 1.0), at(a, 1, 1.0), at(a, 2, 1.0)).lerp(
+                            Vec3::new(at(b, 0, 1.0), at(b, 1, 1.0), at(b, 2, 1.0)),
+                            frac,
+                        ),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(poses)
+}
+
+pub fn load_msfs_gltf(
+    path: &Path,
+    extra_texture_dirs: &[PathBuf],
+    options: &LoadOptions,
+) -> Result<Loaded> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {path:?}"))?;
     let (root, binary) = parse_document(&bytes)?;
     let model_dir = path.parent().unwrap_or_else(|| Path::new("."));
@@ -485,29 +655,61 @@ pub fn load_msfs_gltf(path: &Path, extra_texture_dirs: &[PathBuf]) -> Result<Loa
         bail!("glTF scene has no root nodes");
     }
 
+    let poses = sample_pose(&root, &accessors, options, &mut stats)?;
+
     // World transforms first: skinned vertices need joint node
     // transforms, and joints are not ancestors of the mesh node.
     let node_count = array(&root, "nodes").len();
     let mut world: Vec<Option<Mat4>> = vec![None; node_count];
+    // Bind world transforms: skinned vertices are authored in model
+    // space, so the mesh node transform cancelled out of the blended
+    // joint matrix is the bind one, even when the mesh node itself
+    // is animated. Cancelling the posed transform swings gear parts
+    // metres off the airframe.
+    let mut world_bind: Vec<Option<Mat4>> = vec![None; node_count];
     let mut order: Vec<usize> = Vec::new();
-    let mut stack: Vec<(usize, Mat4)> = roots.iter().map(|&i| (i, Mat4::IDENTITY)).collect();
-    while let Some((node_index, parent)) = stack.pop() {
+    let mut stack: Vec<(usize, Mat4, Mat4)> =
+        roots.iter().map(|&i| (i, Mat4::IDENTITY, Mat4::IDENTITY)).collect();
+    while let Some((node_index, parent, parent_bind)) = stack.pop() {
         let node = array(&root, "nodes")
             .get(node_index)
             .with_context(|| format!("node {node_index} missing"))?;
-        let xform = parent * node_transform(node);
+        let xform = parent * node_transform(node, poses.get(&node_index));
+        let xform_bind = parent_bind * node_transform(node, None);
         world[node_index] = Some(xform);
+        world_bind[node_index] = Some(xform_bind);
         order.push(node_index);
         for child in array(node, "children") {
             if let Some(child) = child.as_u64() {
-                stack.push((child as usize, xform));
+                stack.push((child as usize, xform, xform_bind));
             }
         }
     }
     let mut skin_cache: HashMap<usize, Vec<Mat4>> = HashMap::new();
+    let mut hidden: std::collections::HashSet<usize> = Default::default();
     for node_index in order {
+        let node_name = array(&root, "nodes")[node_index]
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if options
+            .hide_node_prefixes
+            .iter()
+            .any(|prefix| node_name.starts_with(prefix.as_str()))
+        {
+            hidden.insert(node_index);
+        }
+        if hidden.contains(&node_index) {
+            for child in array(&array(&root, "nodes")[node_index], "children") {
+                if let Some(child) = child.as_u64() {
+                    hidden.insert(child as usize);
+                }
+            }
+            continue;
+        }
         let node = &array(&root, "nodes")[node_index];
         let xform = world[node_index].unwrap();
+        let xform_bind = world_bind[node_index].unwrap();
         let Some(mesh_index) = node.get("mesh").and_then(Value::as_u64) else {
             continue;
         };
@@ -525,10 +727,13 @@ pub fn load_msfs_gltf(path: &Path, extra_texture_dirs: &[PathBuf]) -> Result<Loa
                 .map(|v| v as usize);
             let material = material_index.and_then(|i| array(&root, "materials").get(i));
             if let Some(material) = material {
-                let invisible = material
-                    .get("extensions")
+                let extensions = material.get("extensions");
+                let invisible = extensions
                     .and_then(|ext| ext.get("ASOBO_material_invisible"))
-                    .is_some();
+                    .is_some()
+                    || extensions
+                        .and_then(|ext| ext.get("ASOBO_material_environment_occluder"))
+                        .is_some();
                 let pbr = material.get("pbrMetallicRoughness");
                 let alpha = fixed(pbr.and_then(|p| p.get("baseColorFactor")), [1.0; 4])[3];
                 let blend = material.get("alphaMode").and_then(Value::as_str) == Some("BLEND");
@@ -549,7 +754,7 @@ pub fn load_msfs_gltf(path: &Path, extra_texture_dirs: &[PathBuf]) -> Result<Loa
                             .get(index)
                             .with_context(|| format!("material {index} missing"))?;
                         let pushed =
-                            push_material(&mut mesh, &root, material, &textures, &mut stats);
+                            push_material(&mut mesh, &root, material, &textures, options, &mut stats);
                         material_cache.insert(index, pushed);
                         pushed
                     }
@@ -562,6 +767,7 @@ pub fn load_msfs_gltf(path: &Path, extra_texture_dirs: &[PathBuf]) -> Result<Loa
                             &root,
                             &Value::Object(Default::default()),
                             &textures,
+                            options,
                             &mut stats,
                         );
                         material_cache.insert(usize::MAX, pushed);
@@ -710,7 +916,7 @@ pub fn load_msfs_gltf(path: &Path, extra_texture_dirs: &[PathBuf]) -> Result<Loa
                 .and_then(|&index| blend_matrix(index as usize))
                 .map(|matrix| {
                     if optimized {
-                        (matrix * xform.inverse()).determinant()
+                        (matrix * xform_bind.inverse()).determinant()
                     } else {
                         matrix.determinant()
                     }
@@ -750,7 +956,7 @@ pub fn load_msfs_gltf(path: &Path, extra_texture_dirs: &[PathBuf]) -> Result<Loa
                 // Standard glTF positions are mesh space and take
                 // the blended matrix as-is.
                 let vertex_xform = match blend_matrix(i) {
-                    Some(blended) if optimized => blended * xform.inverse(),
+                    Some(blended) if optimized => blended * xform_bind.inverse(),
                     Some(blended) => blended,
                     None => xform,
                 };
@@ -759,6 +965,19 @@ pub fn load_msfs_gltf(path: &Path, extra_texture_dirs: &[PathBuf]) -> Result<Loa
                     *position.get(1).unwrap_or(&0.0),
                     *position.get(2).unwrap_or(&0.0),
                 ));
+                if std::env::var_os("LIBREFS_DEBUG_EXTREMES").is_some()
+                    && (pos.y < stats.bounds_min[1] - 0.5 || pos.y > stats.bounds_max[1] + 0.5)
+                {
+                    eprintln!(
+                        "extreme y {:.2} node {:?} vertex {} joints {:?} weights {:?} authored {:?}",
+                        pos.y,
+                        node.get("name").and_then(Value::as_str).unwrap_or(""),
+                        i,
+                        joints.get(i),
+                        weights.get(i),
+                        position
+                    );
+                }
                 for axis in 0..3 {
                     stats.bounds_min[axis] = stats.bounds_min[axis].min(pos[axis]);
                     stats.bounds_max[axis] = stats.bounds_max[axis].max(pos[axis]);
@@ -903,6 +1122,13 @@ mod tests {
         for value in [2u16, 0, 1, 0, 1, 2] {
             bin.extend(value.to_le_bytes());
         }
+        for value in [0.0f32, 1.0] {
+            bin.extend(value.to_le_bytes());
+        }
+        let half = std::f32::consts::FRAC_PI_4.sin();
+        for value in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, half, half] {
+            bin.extend(value.to_le_bytes());
+        }
         std::fs::write(dir.join("model.bin"), &bin).unwrap();
         let json = serde_json::json!({
             "asset": {"version": "2.0"},
@@ -928,17 +1154,26 @@ mod tests {
             "textures": [{"extensions": {"MSFT_texture_dds": {"source": 0}}}],
             "images": [{"uri": "MISSING_ALBD.PNG.DDS"}],
             "buffers": [{"uri": "model.bin", "byteLength": bin.len()}],
+            "animations": [{
+                "name": "swing",
+                "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}],
+                "samplers": [{"input": 4, "output": 5, "interpolation": "LINEAR"}]
+            }],
             "bufferViews": [
                 {"buffer": 0, "byteOffset": 0, "byteLength": 36},
                 {"buffer": 0, "byteOffset": 36, "byteLength": 12},
                 {"buffer": 0, "byteOffset": 48, "byteLength": 12},
-                {"buffer": 0, "byteOffset": 60, "byteLength": 12}
+                {"buffer": 0, "byteOffset": 60, "byteLength": 12},
+                {"buffer": 0, "byteOffset": 72, "byteLength": 8},
+                {"buffer": 0, "byteOffset": 80, "byteLength": 32}
             ],
             "accessors": [
                 {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
                 {"bufferView": 1, "componentType": 5120, "count": 3, "type": "VEC4"},
                 {"bufferView": 2, "componentType": 5122, "count": 3, "type": "VEC2"},
-                {"bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR"}
+                {"bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR"},
+                {"bufferView": 4, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": 5, "componentType": 5126, "count": 2, "type": "VEC4"}
             ]
         });
         let path = dir.join("model.gltf");
@@ -950,16 +1185,30 @@ mod tests {
     fn loads_optimized_msfs_gltf() {
         let dir = std::env::temp_dir().join(format!("librefs-msfs-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let loaded = load_msfs_gltf(&write_model(&dir), &[]).unwrap();
+        let loaded = load_msfs_gltf(&write_model(&dir), &[], &LoadOptions::default()).unwrap();
         assert_eq!(loaded.stats.vertices, 3);
         assert_eq!(loaded.stats.triangles, 1);
         assert_eq!(loaded.stats.skipped_primitives, 1);
         assert_eq!(loaded.stats.missing_textures, 1);
-        // Slice [0, 1, 2] wound back to agree with the +z normals.
-        assert_eq!(loaded.mesh.indices, [0, 2, 1]);
+        // Slice [0, 1, 2] wound back to agree with the +z normals;
+        // compaction keeps that order in the vertex list.
+        assert_eq!(loaded.mesh.indices, [0, 1, 2]);
+        assert_eq!(loaded.mesh.positions[1], [0.0, 1.0, 0.0]);
+        assert_eq!(loaded.mesh.positions[2], [1.0, 0.0, 0.0]);
         assert_eq!(loaded.mesh.normals[0], [0.0, 0.0, 1.0]);
-        assert_eq!(loaded.mesh.uvs[1], [1.0, 0.0]);
-        assert!((loaded.mesh.uvs[2][1] - 0.5).abs() < 0.001);
+        assert_eq!(loaded.mesh.uvs[2], [1.0, 0.0]);
+        assert!((loaded.mesh.uvs[1][1] - 0.5).abs() < 0.001);
+
+        let options = LoadOptions {
+            pose: vec![("swing".to_owned(), 1.0), ("nope".to_owned(), 0.5)],
+            ..LoadOptions::default()
+        };
+        let posed = load_msfs_gltf(&dir.join("model.gltf"), &[], &options).unwrap();
+        assert_eq!(posed.stats.posed_animations, 1);
+        assert_eq!(posed.stats.missing_animations, ["nope"]);
+        // 90 degree swing about z takes +x to +y and +y to -x.
+        assert!((posed.stats.bounds_min[0] + 1.0).abs() < 0.001);
+        assert!((posed.stats.bounds_max[1] - 1.0).abs() < 0.001);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
