@@ -408,13 +408,12 @@ fn push_material(
     // VC display surfaces carry no texture of their own: panel.cfg
     // names them by material and the gauge host paints them. Until
     // that host exists they are dark glass, not white cards.
+    // LOD00 tags them Collision, LOD02 drops the tag; a material
+    // with no maps at all is a painted surface either way.
     let is_display = pbr.and_then(|p| p.get("baseColorTexture")).is_none()
-        && material
-            .get("extensions")
-            .and_then(|ext| ext.get("ASOBO_tags"))
-            .and_then(|tags| tags.get("tags"))
-            .and_then(Value::as_array)
-            .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some("Collision")));
+        && pbr.and_then(|p| p.get("metallicRoughnessTexture")).is_none()
+        && material.get("normalTexture").is_none()
+        && material.get("emissiveTexture").is_none();
 
     let normal_map = match normal {
         Some(path) => image_map(path, TexGamma::Linear, TexCompressionMode::Rg, None),
@@ -451,7 +450,7 @@ fn push_material(
     let roughness_mult = if options.no_comp {
         0.35
     } else if is_display {
-        0.25
+        0.85
     } else {
         factor("roughnessFactor", if has_comp { 1.0 } else { 0.6 })
     };
