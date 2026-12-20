@@ -1,11 +1,16 @@
 use anyhow::{bail, Context, Result};
 use kajiya::world_renderer::AddMeshOptions;
 use kajiya_simple::*;
+use librefs::anim::AnimRig;
+use librefs::flight::AnimState;
 use std::path::PathBuf;
 
 // view <cache-dir> <mesh-name> <kajiya-dir> [--camera x,y,z]
 //      [--look x,y,z] [--res WxH] [--fov deg] [--sun x,y,z]
 //      [--shading 0..5] [--ev shift] [--mesh name]...
+//      [--anim name.anim.json] [--gear 0..1] [--flaps 0..1]
+// With --anim the mesh name is ignored and every split part is
+// instanced at the gear/flap fractions given, default parked.
 // Static stand shot of baked meshes from one cache dir. Shading modes
 // are kajiya debug modes: 0 default, 1 no textures, 2 diffuse GI,
 // 3 reflections, 4 RTX off (sky IBL, no shadow mask), 5 ircache.
@@ -31,6 +36,11 @@ fn main() -> Result<()> {
     let mut resolution = [1280u32, 720];
     let mut fov = 45.0f32;
     let mut shading: Option<usize> = None;
+    let mut anim_manifest: Option<String> = None;
+    let mut anim_state = AnimState {
+        gear: 1.0,
+        ..Default::default()
+    };
     let mut ev_shift = 0.0f32;
     let mut sun_size = 1.0f32;
     let mut iter = args.iter();
@@ -41,6 +51,9 @@ fn main() -> Result<()> {
             "--look" => look_at = parse_vec3(value())?,
             "--sun" => sun = parse_vec3(value())?,
             "--mesh" => meshes.push(value().to_owned()),
+            "--anim" => anim_manifest = Some(value().to_owned()),
+            "--gear" => anim_state.gear = value().parse().context("--gear")?,
+            "--flaps" => anim_state.flaps = value().parse().context("--flaps")?,
             "--fov" => fov = value().parse().context("--fov")?,
             "--shading" => shading = Some(value().parse().context("--shading")?),
             "--ev" => ev_shift = value().parse().context("--ev")?,
@@ -72,11 +85,37 @@ fn main() -> Result<()> {
             .with_resizable(false),
     )?;
 
-    for name in &meshes {
-        let mesh = kajiya
-            .world_renderer
-            .add_baked_mesh(format!("/cache/{name}.mesh"), AddMeshOptions::new())?;
-        kajiya.world_renderer.add_instance(mesh, Affine3A::IDENTITY);
+    match &anim_manifest {
+        Some(manifest) => {
+            let path = if manifest.contains('/') {
+                PathBuf::from(manifest)
+            } else {
+                cache_dir.join(manifest)
+            };
+            let rig = AnimRig::load(&path)?;
+            println!(
+                "anim rig {} parts gear {:.2} flaps {:.2}",
+                rig.parts.len(),
+                anim_state.gear,
+                anim_state.flaps
+            );
+            for part in &rig.parts {
+                let mesh = kajiya
+                    .world_renderer
+                    .add_baked_mesh(format!("/cache/{}.mesh", part.mesh), AddMeshOptions::new())?;
+                kajiya
+                    .world_renderer
+                    .add_instance(mesh, part.transform(&anim_state));
+            }
+        }
+        None => {
+            for name in &meshes {
+                let mesh = kajiya
+                    .world_renderer
+                    .add_baked_mesh(format!("/cache/{name}.mesh"), AddMeshOptions::new())?;
+                kajiya.world_renderer.add_instance(mesh, Affine3A::IDENTITY);
+            }
+        }
     }
     if let Some(mode) = shading {
         kajiya.world_renderer.debug_shading_mode = mode;

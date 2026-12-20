@@ -1,8 +1,7 @@
 //! Physics in the renderer: one flight session drives the aircraft
 //! instance transform each frame and publishes the animation state
-//! gear, flaps and control surfaces will consume once the loader
-//! splits the baked bind pose mesh into animated nodes. Until then
-//! the values are logged and tested, not faked on the whole mesh.
+//! the split part rig consumes (crate::anim): gear and flap
+//! fractions move real part geometry in fly and view.
 //!
 //! Frames: physics is NED metres with body forward/right/down. The
 //! renderer is Y up with render = (east, up, -north). MSFS glTF

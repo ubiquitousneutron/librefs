@@ -4,14 +4,16 @@
 
 use crate::atmosphere::{Atmosphere, SkyViewLut};
 use crate::clouds::{Clouds, CloudsConfig};
+use crate::dem::DemTerrain;
 use crate::meshlet::{build_lod, build_meshlets, cull, Frustum};
 use crate::ocean::{shore_foam, Ocean, WaterPlace};
 use crate::terrain::{Cdlod, HeightSource, ProceduralCoast};
 use crate::{clamp, mix, smoothstep, Image, Vec3};
 use std::time::Instant;
 
-/// Cached height grid over the render area. DEM tiles will fill this
-/// same grid in the real pipeline; here the procedural coast does.
+/// Cached height grid over the render area, filled from the
+/// procedural coast by default or from real DEM tiles when the
+/// caller supplies a `DemTerrain`.
 pub struct HeightGrid {
     pub min_x: f64,
     pub min_z: f64,
@@ -43,7 +45,6 @@ pub struct Scene {
     pub atmosphere: Atmosphere,
     pub clouds: Clouds,
     pub ocean: Ocean,
-    pub coast: ProceduralCoast,
     pub grid: HeightGrid,
     pub sun_dir: Vec3,
     pub sky_lut: SkyViewLut,
@@ -51,27 +52,14 @@ pub struct Scene {
 
 impl Scene {
     pub fn new() -> Self {
-        let sun_dir = Vec3::new(-0.55, 0.42, -0.72).norm();
-        let mut clouds = Clouds::new(CloudsConfig {
-            // donor defaults exactly, only sun direction follows the scene
-            sun_dir,
-            raymarch_steps: 24,
-            ..Default::default()
-        });
-        clouds.time = 40.0;
-        let mut ocean = Ocean::new(WaterPlace::Mediterranean);
-        ocean.update(12.0);
-        let atmosphere = Atmosphere::earth();
-        let sky_lut = atmosphere.sky_view_lut(0.4, sun_dir);
-        clouds.sky_hint = Vec3::new(0.30, 0.44, 0.62);
         let coast = ProceduralCoast;
         let (gn, gsize, gmin) = (1024usize, 70_000.0f64, -45_000.0f64);
         let mut gh = vec![0.0f32; gn * gn];
         {
             let chunk = gn.div_ceil(4);
-            let mut rows: Vec<&mut [f32]> = gh.chunks_mut(chunk * gn).collect();
+            let rows: Vec<&mut [f32]> = gh.chunks_mut(chunk * gn).collect();
             std::thread::scope(|scope| {
-                for (ci, slice) in rows.iter_mut().enumerate() {
+                for (ci, slice) in rows.into_iter().enumerate() {
                     let coast = &coast;
                     scope.spawn(move || {
                         for (ri, row) in slice.chunks_mut(gn).enumerate() {
@@ -90,18 +78,61 @@ impl Scene {
                 }
             });
         }
-        let grid = HeightGrid {
+        Self::build(HeightGrid {
             min_x: gmin,
             min_z: gmin,
             size: gsize,
             n: gn,
             h: gh,
-        };
+        })
+    }
+
+    /// Same scene over real elevation: the height grid fills from
+    /// DEM tiles (airport flatten included), procedural coast only
+    /// where no tile is loaded. Sample counts say how much of the
+    /// grid is real data.
+    pub fn with_dem(dem: &DemTerrain) -> (Self, (usize, usize)) {
+        let (gn, gsize, gmin) = (1024usize, 70_000.0f64, -45_000.0f64);
+        let mut gh = vec![0.0f32; gn * gn];
+        for gz in 0..gn {
+            for gx in 0..gn {
+                gh[gz * gn + gx] = dem.height(
+                    gmin + gx as f64 / (gn - 1) as f64 * gsize,
+                    gmin + gz as f64 / (gn - 1) as f64 * gsize,
+                );
+            }
+        }
+        let counts = dem.sample_counts();
+        (
+            Self::build(HeightGrid {
+                min_x: gmin,
+                min_z: gmin,
+                size: gsize,
+                n: gn,
+                h: gh,
+            }),
+            counts,
+        )
+    }
+
+    fn build(grid: HeightGrid) -> Self {
+        let sun_dir = Vec3::new(-0.55, 0.42, -0.72).norm();
+        let mut clouds = Clouds::new(CloudsConfig {
+            // donor defaults exactly, only sun direction follows the scene
+            sun_dir,
+            raymarch_steps: 24,
+            ..Default::default()
+        });
+        clouds.time = 40.0;
+        clouds.sky_hint = Vec3::new(0.30, 0.44, 0.62);
+        let mut ocean = Ocean::new(WaterPlace::Mediterranean);
+        ocean.update(12.0);
+        let atmosphere = Atmosphere::earth();
+        let sky_lut = atmosphere.sky_view_lut(0.4, sun_dir);
         Self {
             atmosphere,
             clouds,
             ocean,
-            coast,
             grid,
             sun_dir,
             sky_lut,
@@ -365,13 +396,13 @@ impl Scene {
             for x in 0..w {
                 let wx = (x as f32 / w as f32 - 0.5) * extent;
                 let wz = (y as f32 / h as f32 - 0.5) * extent;
-                let ground = self.coast.height(wx as f64, wz as f64);
+                let ground = self.grid.height(wx as f64, wz as f64);
                 let mut c = if ground < 0.0 {
                     WaterPlace::Mediterranean.color(-ground, Vec3::new(0.76, 0.70, 0.52))
                 } else {
-                    Cdlod::albedo(&self.coast, wx as f64, wz as f64)
+                    Cdlod::albedo(&self.grid, wx as f64, wz as f64)
                 };
-                let n = Cdlod::normal(&self.coast, wx as f64, wz as f64, 60.0);
+                let n = Cdlod::normal(&self.grid, wx as f64, wz as f64, 60.0);
                 c = c * (0.35 + 0.85 * clamp(n.dot(self.sun_dir), 0.0, 1.0));
                 // node boundary overlay
                 for node in &nodes {
@@ -414,7 +445,7 @@ impl Scene {
             size: 12000.0,
             morph: 0.0,
         };
-        let (verts, indices) = cdlod.patch_mesh(&self.coast, &node, 129);
+        let (verts, indices) = cdlod.patch_mesh(&self.grid, &node, 129);
         let meshlets = build_meshlets(&verts, &indices);
         let lod = build_lod(&verts, &meshlets, 4);
         let cam = Vec3::new(0.0, 1400.0, 9000.0);
@@ -465,7 +496,7 @@ impl Scene {
                     0.35 + 0.65 * (hue * std::f32::consts::TAU + 2.1).sin().abs(),
                     0.35 + 0.65 * (hue * std::f32::consts::TAU + 4.2).sin().abs(),
                 );
-                let ground = self.coast.height(wx as f64, wz as f64);
+                let ground = self.grid.height(wx as f64, wz as f64);
                 let shade = 0.45 + smoothstep(-100.0, 900.0, ground) * 0.75;
                 let mut c = base * shade;
                 if !visible_set.contains(&mi) {
