@@ -2,6 +2,7 @@ use librefs_physics::aircraft::Aircraft;
 use librefs_physics::cfg::{interp, Cfg};
 use librefs_physics::input::{decode_js_event, AxisMap, JoystickMapping, JoystickState};
 use librefs_physics::math::Vec3;
+use librefs_physics::pilot::TakeoffPilot;
 use librefs_physics::sim::{isa_density, Controls, Sim, G};
 
 // Generic twinjet fixture, round numbers, not any real aircraft cfg.
@@ -86,6 +87,7 @@ fn aircraft_units_and_gear_shares() {
     assert!((ac.empty_mass_kg - 40823.0).abs() < 5.0);
     assert!((ac.wing_area_m2 - 120.8).abs() < 0.5);
     assert_eq!(ac.engine_count, 2);
+    assert!((ac.cg_position_m.x - -9.0 * 0.3048).abs() < 0.01);
     assert_eq!(ac.gear_points().count(), 3);
     let shares = ac.gear_load_shares();
     assert!((shares.iter().sum::<f64>() - 1.0).abs() < 0.02);
@@ -146,21 +148,10 @@ fn scripted_takeoff_airborne() {
     let mut sim = Sim::parked(aircraft(), 64_000.0, 0.0, 0.0);
     let dt = 1.0 / 60.0;
     let mut airborne_at = None;
+    let pilot = TakeoffPilot::default();
     while sim.state.time_s < 75.0 {
         let t = sim.state.time_s;
-        let mut c = Controls {
-            flaps: 0.375,
-            ..Controls::default()
-        };
-        c.throttle = if t < 2.0 { 0.0 } else { 1.0 };
-        c.brakes = if t < 6.0 { 1.0 } else { 0.0 };
-        if sim.state.ias_ms >= 64.0 {
-            let target = if sim.state.ias_ms < 77.0 { 10.0 } else { 15.0 };
-            c.elevator = (0.45 + 0.09 * (target - sim.pitch_deg())).clamp(-0.4, 0.85);
-        }
-        if sim.altitude_m() > 18.0 && sim.vertical_speed_ms() > 2.0 {
-            c.gear_down = false;
-        }
+        let c = pilot.controls(&sim);
         sim.step(&c, dt, Vec3::ZERO, 0.0);
         if airborne_at.is_none() && !sim.state.on_ground && sim.altitude_m() > 8.0 {
             airborne_at = Some(t);

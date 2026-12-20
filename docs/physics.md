@@ -54,6 +54,44 @@ cargo run -p librefs-physics --bin takeoff -- \
   --aircraft-dir <SimObjects folder> --mass-kg 64000
 ```
 
+## Renderer integration
+
+Branch `integration` merges this crate into the renderer main path.
+`crates/librefs/src/flight.rs` owns one `FlightSession`: each rendered
+frame it steps the flight model, writes the aircraft instance
+transform into kajiya (`set_instance_transform`), and publishes an
+`AnimState` with actuated gear and flap fractions plus elevator,
+aileron, rudder, spoiler and steering demands. Physics NED and body
+forward/right/down convert to the Y up renderer frame and the MSFS
+glTF model axes (nose +Z, right wing -X, origin at the cfg datum, so
+the model offset comes from the cfg CG position).
+
+The `fly` bin is the main path: baked mesh in, chase camera, flat
+ground quad baked through the same asset pipe until the terra track
+lands, per second frame log with IAS, altitude, pitch and the
+animation state, liftoff and result lines, nonzero exit if a scripted
+departure does not get airborne. Scripted takeoff is the default and
+shares `TakeoffPilot` with the headless proof above. `--joystick
+/dev/input/js0` switches to manual flight: mapped axes, brake button,
+gear toggle and flap detents on button edges. `--fixed-dt` with
+`--time-scale` makes the sequence deterministic on slow renderers.
+
+```
+cargo run -p librefs --bin fly -- <cache-dir> <mesh-name> <kajiya-dir> \
+  --aircraft-dir <SimObjects folder> --mass-kg 64000
+cargo run -p librefs --bin fly -- <cache-dir> <mesh-name> <kajiya-dir> \
+  --aircraft-dir <SimObjects folder> --joystick /dev/input/js0
+```
+
+Measured on llvmpipe with the FlyByWire A32NX LOD02 mesh baked
+without the ground quad, 64 t, scripted, 960x540, fixed dt at 90x
+time scale: liftoff t=34.5 s at 151 kt, gear animation fraction
+1.00 to 0.00 through the climb, flaps held at 0.38, result
+AIRBORNE at t=75 s, 2306 ft, 3603 fpm, 158 kt, exit 0. Frames and
+the full log live outside the repo with the baked cache. The mesh
+still carries its bind pose ground equipment and the known black
+mottling; neither is physics.
+
 ## Gaps
 
 - One lifting surface, no per-surface MSFS modern model, no
@@ -65,4 +103,11 @@ cargo run -p librefs-physics --bin takeoff -- \
   runway slope come with the world track.
 - No hydraulics or electrics here, those belong to the systems and
   WASM host track. Gear and flap actuation rates are modelled.
-- Joystick is Linux only so far, mapping is fixed defaults.
+- Joystick is Linux only so far, mapping is fixed defaults, and it
+  has not been tested on real hardware yet.
+- The baked aircraft mesh is still one bind pose instance, so gear
+  and flaps do not move visually yet. `AnimState` carries the real
+  actuated fractions every frame and is logged and tested; splitting
+  the loader output into animated nodes is what consumes it next.
+- Ground in `fly` is a flat quad, not a runway. Terrain, airport
+  flatten and ground elevation come with the world track.

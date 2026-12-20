@@ -2,6 +2,7 @@ pub mod aircraft;
 pub mod cfg;
 pub mod input;
 pub mod math;
+pub mod pilot;
 pub mod sim;
 
 use aircraft::Aircraft;

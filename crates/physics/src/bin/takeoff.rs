@@ -4,7 +4,8 @@
 //! Exit code is nonzero if the aircraft is not airborne and climbing.
 
 use librefs_physics::math::Vec3;
-use librefs_physics::sim::{Controls, Sim};
+use librefs_physics::pilot::TakeoffPilot;
+use librefs_physics::sim::Sim;
 use std::path::PathBuf;
 
 fn arg(name: &str) -> Option<String> {
@@ -43,7 +44,7 @@ fn main() {
     );
     println!("mass {:.0} kg, flaps {:.3}", mass, flaps);
 
-    let rotate_ms = aircraft.rotation_speed_kt.max(110.0) * 0.514_444;
+    let pilot = TakeoffPilot { flaps };
     let mut sim = Sim::parked(aircraft, mass, 0.0, 0.0);
     let dt = 1.0 / 60.0;
     let mut liftoff: Option<(f64, f64)> = None;
@@ -52,21 +53,7 @@ fn main() {
     while sim.state.time_s < seconds {
         let t = sim.state.time_s;
         let ias = sim.state.ias_ms;
-        let mut c = Controls {
-            flaps,
-            gear_down: true,
-            ..Controls::default()
-        };
-        // Hold brakes, spool, release, rotate at Vr, gear up positive.
-        c.throttle = if t < 2.0 { 0.0 } else { 1.0 };
-        c.brakes = if t < 6.0 { 1.0 } else { 0.0 };
-        if ias >= rotate_ms {
-            let target_pitch = if ias < 77.0 { 10.0 } else { 15.0 };
-            c.elevator = (0.45 + 0.09 * (target_pitch - sim.pitch_deg())).clamp(-0.4, 0.85);
-        }
-        if sim.altitude_m() > 18.0 && sim.vertical_speed_ms() > 2.0 {
-            c.gear_down = false;
-        }
+        let c = pilot.controls(&sim);
         sim.step(&c, dt, Vec3::ZERO, 0.0);
 
         if liftoff.is_none() && !sim.state.on_ground && sim.altitude_m() > 8.0 {

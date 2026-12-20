@@ -77,13 +77,17 @@ pub struct Aircraft {
     pub static_thrust_n: f64,
     pub thrust_scalar: f64,
     pub rotation_speed_kt: f64,
+    /// Empty CG relative to the cfg datum, metres: longitudinal
+    /// forward, lateral right, vertical up. The visual model origin
+    /// sits at the datum, so the renderer offsets by the negation.
+    pub cg_position_m: Vec3,
 }
 
 impl Aircraft {
     pub fn from_cfg(flight_model: &Cfg, engines: &Cfg) -> Self {
         let fm = flight_model;
-        let cg_long_ft = fm.list("WEIGHT_AND_BALANCE", "empty_weight_CG_position");
-        let cg_long = cg_long_ft.first().copied().unwrap_or(0.0);
+        let cg_ft = fm.list("WEIGHT_AND_BALANCE", "empty_weight_CG_position");
+        let cg_long = cg_ft.first().copied().unwrap_or(0.0);
 
         let mut contacts = Vec::new();
         for key in fm.keys("CONTACT_POINTS") {
@@ -191,6 +195,11 @@ impl Aircraft {
             static_thrust_n: engines.f64("TURBINEENGINEDATA", "static_thrust", 20_000.0) * LBF,
             thrust_scalar: engines.f64("JET_ENGINE", "thrust_scalar", 1.0),
             rotation_speed_kt: fm.f64("REFERENCE SPEEDS", "rotation_speed_min", 120.0),
+            cg_position_m: Vec3::new(
+                cg_long * FT,
+                cg_ft.get(1).copied().unwrap_or(0.0) * FT,
+                cg_ft.get(2).copied().unwrap_or(0.0) * FT,
+            ),
         }
     }
 

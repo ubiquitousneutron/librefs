@@ -1737,6 +1737,7 @@ dependencies = [
  "kajiya-asset",
  "kajiya-asset-pipe",
  "kajiya-simple",
+ "librefs-physics",
  "serde_json",
 ]
 

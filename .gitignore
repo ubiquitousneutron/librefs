@@ -7,3 +7,6 @@
 *.mesh
 *.image
 /cache
+
+# kajiya writes this in the working directory
+output.log
