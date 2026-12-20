@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/librefs", "crates/librefs-world"]
+members = ["crates/librefs", "crates/librefs-world", "crates/physics"]
 exclude = ["vendor"]
 
 [profile.release]

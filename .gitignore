@@ -8,3 +8,6 @@
 *.image
 /cache
 docs/renders/*.ppm
+
+# kajiya writes this in the working directory
+output.log

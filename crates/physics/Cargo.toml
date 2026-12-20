@@ -1,0 +1,6 @@
+[package]
+name = "librefs-physics"
+version = "0.1.0"
+edition = "2021"
+description = "MSFS 2020/2024 flight model, rigid body physics and input"
+license = "MIT OR Apache-2.0"

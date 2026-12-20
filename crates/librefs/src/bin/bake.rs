@@ -91,7 +91,10 @@ fn main() -> Result<()> {
         stats.skipped_primitives, stats.missing_textures, stats.posed_animations
     );
     if !stats.missing_animations.is_empty() {
-        println!("missing animations: {}", stats.missing_animations.join(", "));
+        println!(
+            "missing animations: {}",
+            stats.missing_animations.join(", ")
+        );
     }
     println!(
         "bounds min {:?} max {:?}",
@@ -101,7 +104,11 @@ fn main() -> Result<()> {
         let half = (stats.bounds_max[0] - stats.bounds_min[0])
             .max(stats.bounds_max[2] - stats.bounds_min[2])
             * 1.6;
-        add_ground(&mut loaded.mesh, ground_y.unwrap_or(stats.bounds_min[1] - 0.02), half);
+        add_ground(
+            &mut loaded.mesh,
+            ground_y.unwrap_or(stats.bounds_min[1] - 0.02),
+            half,
+        );
         println!(
             "ground quad at y {:.2}, half extent {half:.1}",
             ground_y.unwrap_or(stats.bounds_min[1] - 0.02)

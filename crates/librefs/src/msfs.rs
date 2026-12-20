@@ -411,7 +411,9 @@ fn push_material(
     // LOD00 tags them Collision, LOD02 drops the tag; a material
     // with no maps at all is a painted surface either way.
     let is_display = pbr.and_then(|p| p.get("baseColorTexture")).is_none()
-        && pbr.and_then(|p| p.get("metallicRoughnessTexture")).is_none()
+        && pbr
+            .and_then(|p| p.get("metallicRoughnessTexture"))
+            .is_none()
         && material.get("normalTexture").is_none()
         && material.get("emissiveTexture").is_none();
 
@@ -534,10 +536,8 @@ fn sample_pose(
         stats.posed_animations += 1;
         let samplers = array(animation, "samplers");
         for channel in array(animation, "channels") {
-            let sampler = &samplers[channel
-                .get("sampler")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize];
+            let sampler =
+                &samplers[channel.get("sampler").and_then(Value::as_u64).unwrap_or(0) as usize];
             let target = channel.get("target").cloned().unwrap_or(Value::Null);
             let node = target.get("node").and_then(Value::as_u64).unwrap_or(0) as usize;
             let path = target.get("path").and_then(Value::as_str).unwrap_or("");
@@ -562,7 +562,9 @@ fn sample_pose(
             let upper = if times.len() < 2 {
                 0
             } else {
-                times.partition_point(|t| *t <= time).clamp(1, times.len() - 1)
+                times
+                    .partition_point(|t| *t <= time)
+                    .clamp(1, times.len() - 1)
             };
             let lower = upper.saturating_sub(1);
             let span = times[upper] - times[lower];
@@ -579,25 +581,23 @@ fn sample_pose(
             match path {
                 "translation" => {
                     pose.translation = Some(
-                        Vec3::new(at(a, 0, 0.0), at(a, 1, 0.0), at(a, 2, 0.0)).lerp(
-                            Vec3::new(at(b, 0, 0.0), at(b, 1, 0.0), at(b, 2, 0.0)),
-                            frac,
-                        ),
+                        Vec3::new(at(a, 0, 0.0), at(a, 1, 0.0), at(a, 2, 0.0))
+                            .lerp(Vec3::new(at(b, 0, 0.0), at(b, 1, 0.0), at(b, 2, 0.0)), frac),
                     );
                 }
                 "rotation" => {
-                    let qa = Quat::from_xyzw(at(a, 0, 0.0), at(a, 1, 0.0), at(a, 2, 0.0), at(a, 3, 1.0))
-                        .normalize();
-                    let qb = Quat::from_xyzw(at(b, 0, 0.0), at(b, 1, 0.0), at(b, 2, 0.0), at(b, 3, 1.0))
-                        .normalize();
+                    let qa =
+                        Quat::from_xyzw(at(a, 0, 0.0), at(a, 1, 0.0), at(a, 2, 0.0), at(a, 3, 1.0))
+                            .normalize();
+                    let qb =
+                        Quat::from_xyzw(at(b, 0, 0.0), at(b, 1, 0.0), at(b, 2, 0.0), at(b, 3, 1.0))
+                            .normalize();
                     pose.rotation = Some(qa.slerp(qb, frac));
                 }
                 "scale" => {
                     pose.scale = Some(
-                        Vec3::new(at(a, 0, 1.0), at(a, 1, 1.0), at(a, 2, 1.0)).lerp(
-                            Vec3::new(at(b, 0, 1.0), at(b, 1, 1.0), at(b, 2, 1.0)),
-                            frac,
-                        ),
+                        Vec3::new(at(a, 0, 1.0), at(a, 1, 1.0), at(a, 2, 1.0))
+                            .lerp(Vec3::new(at(b, 0, 1.0), at(b, 1, 1.0), at(b, 2, 1.0)), frac),
                     );
                 }
                 _ => {}
@@ -676,8 +676,10 @@ pub fn load_msfs_gltf(
     // metres off the airframe.
     let mut world_bind: Vec<Option<Mat4>> = vec![None; node_count];
     let mut order: Vec<usize> = Vec::new();
-    let mut stack: Vec<(usize, Mat4, Mat4)> =
-        roots.iter().map(|&i| (i, Mat4::IDENTITY, Mat4::IDENTITY)).collect();
+    let mut stack: Vec<(usize, Mat4, Mat4)> = roots
+        .iter()
+        .map(|&i| (i, Mat4::IDENTITY, Mat4::IDENTITY))
+        .collect();
     while let Some((node_index, parent, parent_bind)) = stack.pop() {
         let node = array(&root, "nodes")
             .get(node_index)
@@ -761,8 +763,9 @@ pub fn load_msfs_gltf(
                         let material = array(&root, "materials")
                             .get(index)
                             .with_context(|| format!("material {index} missing"))?;
-                        let pushed =
-                            push_material(&mut mesh, &root, material, &textures, options, &mut stats);
+                        let pushed = push_material(
+                            &mut mesh, &root, material, &textures, options, &mut stats,
+                        );
                         material_cache.insert(index, pushed);
                         pushed
                     }

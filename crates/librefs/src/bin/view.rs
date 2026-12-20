@@ -48,7 +48,10 @@ fn main() -> Result<()> {
             "--res" => {
                 let text = value();
                 let (w, h) = text.split_once('x').context("--res wants WxH")?;
-                resolution = [w.parse().context("--res width")?, h.parse().context("--res height")?];
+                resolution = [
+                    w.parse().context("--res width")?,
+                    h.parse().context("--res height")?,
+                ];
             }
             _ => positional.push(arg.clone()),
         }

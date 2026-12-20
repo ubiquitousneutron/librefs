@@ -43,7 +43,10 @@ fn parse_gauge(value: &str) -> Option<Gauge> {
     let target = parts.next()?.trim();
     let mut rect = [0i32; 4];
     for slot in &mut rect {
-        *slot = parts.next().and_then(|p| p.trim().parse().ok()).unwrap_or(0);
+        *slot = parts
+            .next()
+            .and_then(|p| p.trim().parse().ok())
+            .unwrap_or(0);
     }
     let (path, query) = match target.split_once('?') {
         Some((path, query)) => (path, query.to_owned()),

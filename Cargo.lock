@@ -1561,8 +1561,13 @@ dependencies = [
  "kajiya-asset",
  "kajiya-asset-pipe",
  "kajiya-simple",
+ "librefs-physics",
  "serde_json",
 ]
+
+[[package]]
+name = "librefs-physics"
+version = "0.1.0"
 
 [[package]]
 name = "librefs-world"
