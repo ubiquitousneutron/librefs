@@ -18,9 +18,17 @@ use anyhow::{bail, Result};
 enum Token {
     Number(f64),
     /// (A:NAME:idx, unit) style read. Prefix is A, L, E or P.
-    Read { prefix: char, name: String, unit: String },
+    Read {
+        prefix: char,
+        name: String,
+        unit: String,
+    },
     /// (>L:NAME, unit) style write, pops the stack.
-    Write { prefix: char, name: String, unit: String },
+    Write {
+        prefix: char,
+        name: String,
+        unit: String,
+    },
     Word(String),
     If,
     Els,
@@ -53,7 +61,11 @@ fn tokenize(code: &str) -> Result<Vec<Token>> {
         }
         // Bare word or number up to whitespace or a brace.
         let start = i;
-        while i < bytes.len() && !(bytes[i] as char).is_whitespace() && bytes[i] != b'}' && bytes[i] != b'{' {
+        while i < bytes.len()
+            && !(bytes[i] as char).is_whitespace()
+            && bytes[i] != b'}'
+            && bytes[i] != b'{'
+        {
             i += 1;
         }
         let word = &code[start..i];
@@ -85,7 +97,12 @@ fn parse_group(inner: &str) -> Result<Token> {
     let Some((prefix, rest)) = rest.split_once(':') else {
         bail!("bad calculator group ({})", inner);
     };
-    let prefix = prefix.trim().chars().next().unwrap_or('?').to_ascii_uppercase();
+    let prefix = prefix
+        .trim()
+        .chars()
+        .next()
+        .unwrap_or('?')
+        .to_ascii_uppercase();
     let (name, unit) = match rest.rsplit_once(',') {
         Some((name, unit)) => (name.trim().to_owned(), unit.trim().to_owned()),
         None => (rest.trim().to_owned(), "number".to_owned()),
@@ -105,7 +122,9 @@ struct Eval<'a> {
 
 impl Eval<'_> {
     fn pop(&mut self, what: &str) -> Result<f64> {
-        self.stack.pop().ok_or_else(|| anyhow::anyhow!("stack underflow at {}", what))
+        self.stack
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("stack underflow at {}", what))
     }
 
     fn binary(&mut self, what: &str, f: impl Fn(f64, f64) -> f64) -> Result<()> {
@@ -201,7 +220,10 @@ impl Eval<'_> {
             }
             "quit" => Ok(()),
             _ => {
-                if let Some(reg) = word.strip_prefix("sp").and_then(|n| n.parse::<usize>().ok()) {
+                if let Some(reg) = word
+                    .strip_prefix("sp")
+                    .and_then(|n| n.parse::<usize>().ok())
+                {
                     if reg < 10 {
                         self.registers[reg] = self.pop(word)?;
                         return Ok(());
@@ -215,9 +237,10 @@ impl Eval<'_> {
                 }
                 if let Some(reg) = word.strip_prefix('s').and_then(|n| n.parse::<usize>().ok()) {
                     if reg < 10 {
-                        self.registers[reg] = *self.stack.last().ok_or_else(|| {
-                            anyhow::anyhow!("stack underflow at {}", word)
-                        })?;
+                        self.registers[reg] = *self
+                            .stack
+                            .last()
+                            .ok_or_else(|| anyhow::anyhow!("stack underflow at {}", word))?;
                         return Ok(());
                     }
                 }
@@ -240,7 +263,9 @@ impl Eval<'_> {
                         // source yet; record them like unwritten
                         // simvars instead of failing the whole code.
                         'E' | 'P' => {
-                            self.store.unwritten_reads.insert(format!("{prefix}:{base}"));
+                            self.store
+                                .unwritten_reads
+                                .insert(format!("{prefix}:{base}"));
                             0.0
                         }
                         other => bail!("unsupported calculator prefix {}: in ({})", other, name),
@@ -265,7 +290,11 @@ impl Eval<'_> {
                     'H' => {
                         self.store.html_events.push(name.clone());
                     }
-                    other => bail!("unsupported calculator write prefix {}: in (>{})", other, name),
+                    other => bail!(
+                        "unsupported calculator write prefix {}: in (>{})",
+                        other,
+                        name
+                    ),
                 },
                 Token::Word(word) => self.word(word)?,
                 Token::If => {
@@ -321,7 +350,11 @@ fn split_if(tokens: &[Token], start: usize) -> Result<(&[Token], Option<&[Token]
 /// writes, key events) land in the store.
 pub fn execute(store: &mut SimStore, code: &str) -> Result<f64> {
     let tokens = tokenize(code)?;
-    let mut eval = Eval { store, stack: Vec::new(), registers: [0.0; 10] };
+    let mut eval = Eval {
+        store,
+        stack: Vec::new(),
+        registers: [0.0; 10],
+    };
     eval.run(&tokens)?;
     Ok(eval.stack.pop().unwrap_or(0.0))
 }

@@ -107,3 +107,26 @@ Open gaps: no transparent pass for glass, no detail maps, no
 day/night switch materials, wing flex is a hardcoded NodeAnimation
 in the model XML, and display textures are not yet bound into the
 bindless set.
+
+Status on the systems branch: steps 1 to 3 have a first working
+slice in `crates/systems`. The store converts units on read and
+records unwritten reads; calculator code covers A/L reads and
+writes, K/H events, if/els, registers and the usual math, and
+behavior extraction turns ANIM_CODE into normalized pose and
+VISIBILITY_CODE into a hide list. The WASM host (wasmtime)
+defines every non-WASI import with the module's declared type and
+dispatches by name: varget/varset, named variables, calculator
+code, key events and fsCommBus are implemented, WASI preview1
+basics are stubbed in host (fd_write captured, clock, random, no
+filesystem), and anything else traps by name unless the probe is
+run with `--stub`. Proven on a synthetic gauge compiled from
+`crates/systems/gauge-fixture` and on a WAT gauge in tests; no
+FBW systems.wasm was present on the VM to run. The HTML path
+injects a SimVar bridge snapshot, renders one 768x768 PFD_L
+surface (headless Chromium, or a node JS host plus SVG raster
+where Chromium will not start), and binds the PNG to the
+interior material of the same name through
+`LoadOptions::display_textures`. Still open: SimConnect client
+data, comm bus callbacks into gauges, live HTML updates instead
+of a snapshot, Coherent framework surface FBW pages need, and
+behavior templates and mouse rectangles.

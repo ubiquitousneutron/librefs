@@ -89,7 +89,13 @@ impl SimStore {
     pub fn set_simvar(&mut self, name: &str, index: i32, value: f64, unit: &str) {
         let key = key(name, index);
         *self.writes.entry(format!("A:{key}")).or_default() += 1;
-        self.simvars.insert(key, Var { value, unit: unit.to_owned() });
+        self.simvars.insert(
+            key,
+            Var {
+                value,
+                unit: unit.to_owned(),
+            },
+        );
     }
 
     pub fn get_simvar(&mut self, name: &str, index: i32, unit: &str) -> f64 {
@@ -112,7 +118,13 @@ impl SimStore {
     pub fn set_lvar(&mut self, name: &str, index: i32, value: f64, unit: &str) {
         let key = key(name, index);
         *self.writes.entry(format!("L:{key}")).or_default() += 1;
-        self.lvars.insert(key, Var { value, unit: unit.to_owned() });
+        self.lvars.insert(
+            key,
+            Var {
+                value,
+                unit: unit.to_owned(),
+            },
+        );
     }
 
     pub fn get_lvar(&mut self, name: &str, index: i32, unit: &str) -> f64 {
@@ -198,7 +210,10 @@ impl SimStore {
     }
 
     pub fn trigger_key_event(&mut self, name: &str, data: f64) {
-        self.key_events.push(KeyEvent { name: normalize_name(name), data });
+        self.key_events.push(KeyEvent {
+            name: normalize_name(name),
+            data,
+        });
     }
 
     pub fn simvar_count(&self) -> usize {
@@ -234,7 +249,9 @@ mod tests {
     fn indexed_and_unit_converted() {
         let mut store = SimStore::new();
         store.set_simvar("AIRSPEED INDICATED", 0, 250.0, "knots");
-        assert!((store.get_simvar("airspeed indicated", 0, "meters per second") - 128.6).abs() < 0.1);
+        assert!(
+            (store.get_simvar("airspeed indicated", 0, "meters per second") - 128.6).abs() < 0.1
+        );
         store.set_simvar("ENG N1 RPM:1", 0, 85.0, "percent");
         assert!((store.get_simvar("ENG N1 RPM", 1, "percent over 100") - 0.85).abs() < 1e-9);
         assert_eq!(store.get_simvar("ENG N1 RPM", 2, "percent"), 0.0);

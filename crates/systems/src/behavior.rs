@@ -123,9 +123,13 @@ pub fn parse_behavior_xml(xml: &str) -> Behavior {
     let mut behavior = Behavior::default();
 
     for chunk in chunks(xml, "Animation") {
-        let Some(tag_end) = chunk.find('>') else { continue };
+        let Some(tag_end) = chunk.find('>') else {
+            continue;
+        };
         let tag = &chunk[..tag_end];
-        let Some(name) = attr(tag, "name") else { continue };
+        let Some(name) = attr(tag, "name") else {
+            continue;
+        };
         let length = attr(tag, "length")
             .and_then(|v| v.parse().ok())
             .unwrap_or(100.0);
@@ -143,7 +147,11 @@ pub fn parse_behavior_xml(xml: &str) -> Behavior {
             let length = element(chunk, "ANIM_LENGTH")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100.0);
-            behavior.animations.push(AnimBinding { name: name.clone(), code, length });
+            behavior.animations.push(AnimBinding {
+                name: name.clone(),
+                code,
+                length,
+            });
         }
         // Visibility wraps its code: <Visibility><Code>..</Code></Visibility>
         if let Some(vis) = chunk.find("<Visibility>") {

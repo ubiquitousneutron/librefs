@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 // bake <model.gltf> <output-dir> [name] [--ground]
 //      [--texture-dir <dir>]... [--pose name=0.8,...] [--gear-down]
-//      [--no-comp] [--white] [--no-normal]
+//      [--no-comp] [--white] [--no-normal] [--display NAME=path]...
 // Bakes an MSFS model into the kajiya cache format. The model and its
 // textures stay where they are installed, nothing is copied into the
 // repo; only the baked cache lands in the output dir. Pose values are
@@ -62,6 +62,15 @@ fn main() -> Result<()> {
                         .push((name.to_owned(), value.parse().context("pose value")?));
                 }
             }
+            "--display" => {
+                let spec = iter.next().context("--display needs NAME=path")?;
+                let (name, path) = spec
+                    .split_once('=')
+                    .with_context(|| format!("bad display {spec:?}, want NAME=path"))?;
+                options
+                    .display_textures
+                    .push((name.to_owned(), PathBuf::from(path)));
+            }
             _ => positional.push(arg.clone()),
         }
     }
@@ -87,8 +96,11 @@ fn main() -> Result<()> {
         stats.vertices, stats.triangles, stats.materials, stats.maps
     );
     println!(
-        "skipped {} primitives, {} missing textures, posed {} animations",
-        stats.skipped_primitives, stats.missing_textures, stats.posed_animations
+        "skipped {} primitives, {} missing textures, posed {} animations, bound {} display surfaces",
+        stats.skipped_primitives,
+        stats.missing_textures,
+        stats.posed_animations,
+        stats.display_surfaces_bound
     );
     if !stats.missing_animations.is_empty() {
         println!(

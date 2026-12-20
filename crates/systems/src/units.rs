@@ -40,7 +40,12 @@ pub struct Unit {
 }
 
 const fn u(name: &'static str, dimension: Dimension, to_base: f64) -> Unit {
-    Unit { name, dimension, to_base, offset: 0.0 }
+    Unit {
+        name,
+        dimension,
+        to_base,
+        offset: 0.0,
+    }
 }
 
 use Dimension::*;
@@ -163,22 +168,28 @@ pub fn lookup(name: &str) -> Option<Unit> {
     if want.is_empty() {
         return Some(UNITS[0]);
     }
-    UNITS.iter().find(|unit| normalize_unit(unit.name) == want).map(|unit| {
-        // Temperature offsets cannot live in the const table cleanly
-        // for every spelling, so patch them here.
-        let offset = match want.as_str() {
-            "fahrenheit" => -32.0 * 5.0 / 9.0,
-            "kelvin" => -273.15,
-            "rankine" => -491.67 * 5.0 / 9.0,
-            _ => 0.0,
-        };
-        Unit { offset, ..*unit }
-    })
+    UNITS
+        .iter()
+        .find(|unit| normalize_unit(unit.name) == want)
+        .map(|unit| {
+            // Temperature offsets cannot live in the const table cleanly
+            // for every spelling, so patch them here.
+            let offset = match want.as_str() {
+                "fahrenheit" => -32.0 * 5.0 / 9.0,
+                "kelvin" => -273.15,
+                "rankine" => -491.67 * 5.0 / 9.0,
+                _ => 0.0,
+            };
+            Unit { offset, ..*unit }
+        })
 }
 
 /// Convert `value` written in `from` to `to`. Returns the value
 /// unchanged when either unit is unknown or the dimensions differ.
 pub fn convert(value: f64, from: &str, to: &str) -> f64 {
+    if normalize_unit(from) == normalize_unit(to) {
+        return value;
+    }
     let (Some(from), Some(to)) = (lookup(from), lookup(to)) else {
         return value;
     };

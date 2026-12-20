@@ -4,5 +4,7 @@
 
 pub mod behavior;
 pub mod calc;
+pub mod display;
 pub mod store;
 pub mod units;
+pub mod wasm_host;
