@@ -1,0 +1,10 @@
+scene init (luts, cloud noise, ocean fft) 6.61s
+combined 960x540 mean 0.290 black 0.00% peak 2.14 combined 8.67s
+clouds 960x540 mean 0.274 black 0.00% peak 1.90 clouds 6.90s
+atmosphere 960x360 mean 0.148 black 5.81% peak 35.89 atmosphere 7.11s
+ocean 1000x400 mean 0.366 black 0.00% peak 1.41 ocean 1.52s
+terrain-cdlod 720x720 mean 0.262 black 0.00% peak 1.46 nodes 76 per level [16, 12, 12, 12, 12, 12, 0, 0] patch tris 155648 terrain cdlod 10.67s
+meshlets 720x720 mean 0.530 black 0.00% peak 1.20 patch verts 16641 tris 32768 meshlets 528 lod1 meshlets 92 lod1 tris 1849 cull total 528 frustum 1 cone 0 visible 527 visible tris 32677 meshlets 1.59s
+ocean cascade 0 size 256 length 600m max height 5.00m foam texels 1909/65536
+ocean cascade 1 size 128 length 150m max height 2.72m foam texels 37/16384
+ocean cascade 2 size 128 length 38m max height 0.80m foam texels 0/16384

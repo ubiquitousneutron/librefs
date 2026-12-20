@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/librefs"]
+members = ["crates/librefs", "crates/librefs-world"]
 
 [profile.release]
 debug = 1

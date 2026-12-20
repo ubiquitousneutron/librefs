@@ -6,3 +6,4 @@
 /vendor/kajiya/cache
 *.mesh
 *.image
+docs/renders/*.ppm
