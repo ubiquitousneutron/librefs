@@ -9,6 +9,7 @@ use std::path::PathBuf;
 //      [--texture-dir <dir>]... [--pose name=0.8,...] [--gear-down]
 //      [--split-anim] [--split driver=anim:scale:offset:reference,...]
 //      [--hide PREFIX,...] [--no-comp] [--white] [--no-normal]
+//      [--display NAME=path]...
 // --split-anim bakes one mesh per animated gear/flap/slat node plus
 // a <name>.anim.json manifest, gear down at reference, ground
 // equipment hidden, so fly/view move parts from the live state.
@@ -91,6 +92,15 @@ fn main() -> Result<()> {
                         .pose
                         .push((name.to_owned(), value.parse().context("pose value")?));
                 }
+            }
+            "--display" => {
+                let spec = iter.next().context("--display needs NAME=path")?;
+                let (name, path) = spec
+                    .split_once('=')
+                    .with_context(|| format!("bad display {spec:?}, want NAME=path"))?;
+                options
+                    .display_textures
+                    .push((name.to_owned(), PathBuf::from(path)));
             }
             _ => positional.push(arg.clone()),
         }
@@ -191,8 +201,11 @@ fn main() -> Result<()> {
         stats.vertices, stats.triangles, stats.materials, stats.maps
     );
     println!(
-        "skipped {} primitives, {} missing textures, posed {} animations",
-        stats.skipped_primitives, stats.missing_textures, stats.posed_animations
+        "skipped {} primitives, {} missing textures, posed {} animations, bound {} display surfaces",
+        stats.skipped_primitives,
+        stats.missing_textures,
+        stats.posed_animations,
+        stats.display_surfaces_bound
     );
     if !stats.missing_animations.is_empty() {
         println!(

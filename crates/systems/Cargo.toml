@@ -1,0 +1,10 @@
+[package]
+name = "librefs-systems"
+version = "0.1.0"
+edition = "2021"
+description = "MSFS SimVar store, calculator code, WASM gauge and HTML display hosts"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+anyhow = "1.0"
+wasmtime = { version = "36", default-features = false, features = ["runtime", "cranelift", "wat"] }

@@ -40,6 +40,7 @@ pub struct Stats {
     pub skipped_primitives: usize,
     pub missing_textures: usize,
     pub posed_animations: usize,
+    pub display_surfaces_bound: usize,
     pub missing_animations: Vec<String>,
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
@@ -62,6 +63,11 @@ pub struct LoadOptions {
     /// shells such as livery and decals sit millimetres over the
     /// airframe and cast patchy shadows through the opaque BLAS.
     pub drop_blend: bool,
+    /// Painted VC display surfaces by material name, from the
+    /// gauge host. The material name is the panel.cfg texture
+    /// name; the image binds as albedo and emissive so the
+    /// display reads lit in the cockpit.
+    pub display_textures: Vec<(String, PathBuf)>,
 }
 
 pub struct Loaded {
@@ -519,11 +525,21 @@ fn push_material(
         ),
         None => placeholder([255, 255, 127, 255]),
     };
-    let albedo_map = match albedo {
+    let material_name = material.get("name").and_then(Value::as_str).unwrap_or("");
+    let display_tex = options
+        .display_textures
+        .iter()
+        .find(|(name, _)| name == material_name)
+        .map(|(_, path)| path.clone());
+    let bound_display = display_tex.is_some();
+    if bound_display {
+        stats.display_surfaces_bound += 1;
+    }
+    let albedo_map = match display_tex.clone().or(albedo) {
         Some(path) => image_map(path, TexGamma::Srgb, TexCompressionMode::Rgba, None),
         None => placeholder([255, 255, 255, 255]),
     };
-    let emissive_map = match emissive_tex {
+    let emissive_map = match display_tex.or(emissive_tex) {
         Some(path) => image_map(path, TexGamma::Srgb, TexCompressionMode::Rgba, None),
         None => placeholder([255, 255, 255, 255]),
     };
@@ -540,6 +556,8 @@ fn push_material(
     // mirror, so fall back to painted dielectric instead.
     let roughness_mult = if options.no_comp {
         0.35
+    } else if bound_display {
+        0.35
     } else if is_display {
         0.85
     } else {
@@ -550,7 +568,9 @@ fn push_material(
     } else {
         factor("metallicFactor", if has_comp { 1.0 } else { 0.0 })
     };
-    let base_color_mult = if is_display {
+    let base_color_mult = if bound_display {
+        [1.0; 4]
+    } else if is_display {
         [0.015, 0.015, 0.02, 1.0]
     } else if options.white_albedo {
         [1.0; 4]
@@ -566,7 +586,11 @@ fn push_material(
         maps: [map_base, map_base + 1, map_base + 2, map_base + 3],
         roughness_mult,
         metalness_factor,
-        emissive: fixed(material.get("emissiveFactor"), [0.0; 3]),
+        emissive: if bound_display {
+            [1.0; 3]
+        } else {
+            fixed(material.get("emissiveFactor"), [0.0; 3])
+        },
         flags: if material.get("alphaMode").and_then(Value::as_str) == Some("BLEND") {
             MeshMaterialFlags::MESH_MATERIAL_FLAG_NO_RAY_CAST
         } else {
